@@ -433,6 +433,11 @@ const props = defineProps({
   simulationId: String
 })
 
+// Each audited interview waits for its record to be final on Solana, on a local GPU
+// shared with the graph; the backend default of 120 s is too tight. Stays under the
+// HTTP client's 300 s timeout.
+const INTERVIEW_TIMEOUT_SECONDS = 240
+
 // Interview answers are recorded as INTERVIEW decisions on the audit chain
 const trail = useAuditTrail(computed(() => props.simulationId))
 const interviewRecord = msg => {
@@ -753,7 +758,9 @@ const sendToAgent = async (message) => {
     interviews: [{
       agent_id: selectedAgentIndex.value,
       prompt: prompt
-    }]
+    }],
+    // Audited interviews return only once their record is final on Solana
+    timeout: INTERVIEW_TIMEOUT_SECONDS
   })
   
   if (res.success && res.data) {
@@ -841,7 +848,8 @@ const submitSurvey = async () => {
     
     const res = await interviewAgents({
       simulation_id: props.simulationId,
-      interviews: interviews
+      interviews: interviews,
+      timeout: INTERVIEW_TIMEOUT_SECONDS
     })
     
     if (res.success && res.data) {
