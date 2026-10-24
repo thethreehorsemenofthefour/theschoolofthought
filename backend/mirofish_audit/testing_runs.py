@@ -20,6 +20,11 @@ EXPLANATION = (
     "and salient_observations (string list, may be empty). Do not provide private internal "
     "reasoning or an internal chain-of-thought transcript. "
 )
+EXPLANATION_EXAMPLE = {
+    "decision_summary": "Brief explanation of the actual choice",
+    "selection_reasons": ["A stated reason for that choice"],
+    "salient_observations": [],
+}
 ORCHESTRATOR_PERSONA = (
     "Create the smallest useful team and number of steps for the input, then combine "
     "the members' results into a final output."
@@ -87,13 +92,12 @@ def _parse_plan(value):
             not isinstance(member, dict)
             or not isinstance(member.get("name"), str)
             or not member["name"].strip()
-            or not isinstance(member.get("persona", ""), str)
+            or not isinstance(member.get("persona"), str)
         ):
             raise CaptureError(
                 "Each generated member needs a name and text instructions"
             )
         member["name"] = member["name"].strip()
-        member.setdefault("persona", "")
         canonical(member.get("context"))
     return plan, summary
 
@@ -114,9 +118,16 @@ def _parse_decision(value):
     return action, arguments, summary, value["output"]
 
 
-def _messages(system, data):
+def _messages(system, data, example):
     return [
-        {"role": "system", "content": system},
+        {
+            "role": "system",
+            "content": system
+            + "\nUse exactly these envelope field names and list/object types; output and "
+            "member context may have any JSON type. Replace the example values "
+            "with your actual task-specific response; do not copy the placeholders:\n"
+            + json.dumps(example, ensure_ascii=False),
+        },
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
     ]
 
@@ -130,6 +141,17 @@ def _planning_prompt(context, rounds):
         "arbitrary JSON context), rounds (positive integer), and the explanation fields. "
         "If requested_rounds is supplied, use that number of steps. " + EXPLANATION,
         {"task": "SPAWN_SWARM", "context": context, "requested_rounds": rounds},
+        {
+            "members": [
+                {
+                    "name": "Task-specific specialist",
+                    "persona": "Instructions tailored to the supplied task",
+                    "context": None,
+                }
+            ],
+            "rounds": 1,
+            **EXPLANATION_EXAMPLE,
+        },
     )
 
 
@@ -149,6 +171,10 @@ def _prompt(member, input_context, step):
             "step": step,
             "input_context": input_context,
         },
+        {
+            "output": "The actual task result; any JSON value is allowed",
+            **EXPLANATION_EXAMPLE,
+        },
     )
 
 
@@ -159,6 +185,10 @@ def _synthesis_prompt(input_context):
         "object with output (any JSON value) and the explanation fields. "
         + EXPLANATION,
         {"task": "SYNTHESIZE", "input_context": input_context},
+        {
+            "output": "The actual final result; any JSON value is allowed",
+            **EXPLANATION_EXAMPLE,
+        },
     )
 
 

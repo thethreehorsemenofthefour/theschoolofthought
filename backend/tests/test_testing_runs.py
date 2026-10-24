@@ -455,3 +455,37 @@ def test_depleted_provider_credits_are_actionable_without_exposing_raw_error():
     reason = testing_runs._failure_reason(error)
     assert "credits" in reason and "API key" in reason
     assert "fixture-secret" not in reason
+
+
+def test_generated_plan_cannot_silently_drop_misnamed_persona_instructions():
+    observed = {
+        **SUMMARY,
+        "members": [
+            {"name": "arithmetic", "personaInstructions": "Compute 2 + 2 accurately"}
+        ],
+        "rounds": 1,
+    }
+    with pytest.raises(CaptureError, match="instructions"):
+        testing_runs._parse_plan(observed)
+
+
+@pytest.mark.parametrize("phase", ["planner", "member", "synthesis"])
+def test_each_prompt_includes_an_exact_json_example_accepted_by_its_parser(phase):
+    context = {"context": "Compute 2 + 2", "prior_outputs": []}
+    messages = {
+        "planner": lambda: testing_runs._planning_prompt(context["context"], None),
+        "member": lambda: testing_runs._prompt(
+            {"name": "Arithmetic", "agent_id": 0}, context, 1
+        ),
+        "synthesis": lambda: testing_runs._synthesis_prompt(context),
+    }[phase]()
+    example = json.loads(messages[0]["content"].rsplit("\n", 1)[-1])
+    if phase == "planner":
+        plan, summary = testing_runs._parse_plan(example)
+        assert plan["members"][0]["persona"] and plan["rounds"] > 0
+    else:
+        _action, _arguments, summary, _output = testing_runs._parse_decision(example)
+    assert summary["decision_summary"] and isinstance(
+        summary["selection_reasons"], list
+    )
+    assert isinstance(summary["salient_observations"], list)

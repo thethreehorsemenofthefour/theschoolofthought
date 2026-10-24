@@ -160,6 +160,10 @@ audit trail. It is updated with each implementation milestone.
   hosted-model checkbox. Run details use immutable plan/spawn/result records.
 - Provider errors, including depleted credits, are surfaced without exporting
   raw provider exceptions or credentials.
+- Added explicit JSON response examples for the orchestrator, members, and final
+  synthesis after the 1.5B model returned incompatible field names. Required
+  persona instructions now fail validation when omitted instead of being lost.
+  No generation retries or fabricated fallback profiles were added.
 
 ## 9. Quantized local inference
 
