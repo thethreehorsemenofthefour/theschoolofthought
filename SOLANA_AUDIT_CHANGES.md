@@ -172,6 +172,8 @@ audit trail. It is updated with each implementation milestone.
 - The managed server binds loopback, runs offline, disables context shifting and
   internal reasoning, and provides four request slots with 16,384 context tokens
   each. Both model roles can select the served `local-qwen-1.5b-q4` ID.
+  Its browser CORS policy allows loopback origins without credentials, and its
+  bundled web UI is disabled.
 - Local inference requires no API key. The previously supplied Gemini settings
   are retained only in an ignored, owner-only local backup; active settings use
   the local server. Weights and private settings are excluded from Git.

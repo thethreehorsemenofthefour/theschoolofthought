@@ -90,6 +90,8 @@ async def test_starts_offline_detached_server_with_explicit_context(model_server
     assert args[args.index("--ctx-size") + 1] == "65536"
     assert "--no-context-shift" in args and "--offline" in args
     assert args[args.index("--reasoning") + 1] == "off"
+    assert args[args.index("--cors-origins") + 1] == "localhost"
+    assert "--no-cors-credentials" in args and "--no-ui" in args
     assert options["start_new_session"] is True
     assert options["env"]["LLAMA_CACHE"].startswith(str(state.workspace))
     assert (state.workspace / ".local/model/server.pid").read_text().strip() == "12345"
