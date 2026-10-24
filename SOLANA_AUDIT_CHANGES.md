@@ -203,6 +203,19 @@ audit trail. It is updated with each implementation milestone.
 - Run labels use a supplied title/task/question when available, while preserving
   the complete arbitrary input in the immutable record and context inspector.
 
+## 11. Persistent validator history
+
+- Corrected Agave 4.3.2's default 800,000-shred cleanup policy, which removed
+  development blocks after publication. Both startup paths now use the maximum
+  supported `--limit-blockstore-size` threshold to prevent automatic pruning.
+  Zero is not used: pinned source and tests show it deletes eligible history.
+- Added owned-process argument checks and native admin-RPC shutdown/upgrade,
+  retaining the same ledger, genesis, validator identity, signer, and first
+  available block across restart. No old records were changed or reanchored.
+- Documented ledger growth and the inability to recover already-pruned blocks.
+  A fresh local model run after the retention change finalized all nine records
+  in eight transactions; all three decision records verified independently.
+
 ## File inventory relative to the baseline
 
 | Changed original files | Change |

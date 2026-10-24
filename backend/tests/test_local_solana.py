@@ -41,6 +41,15 @@ def local_chain(tmp_path, monkeypatch):
         calls=[],
         starts=[],
         payer=payer,
+        running=True,
+        arguments=[
+            str(binary),
+            "--ledger",
+            str(ledger),
+            "--limit-blockstore-size",
+            "18446744073709551615",
+        ],
+        exits=[],
     )
 
     class Client:
@@ -88,12 +97,29 @@ def local_chain(tmp_path, monkeypatch):
 
     def start(args, **kwargs):
         state.starts.append((args, kwargs))
-        state.ready = True
+        state.ready = state.running = True
+        state.arguments = args
         return SimpleNamespace(pid=12345, poll=lambda: None)
+
+    async def terminate(ledger, pid):
+        assert ledger == state.ledger
+        state.exits.append(pid)
+        state.ready = state.running = False
 
     monkeypatch.setattr(local_solana, "SolanaClient", Client)
     monkeypatch.setattr(local_solana.subprocess, "Popen", start)
     monkeypatch.setattr(local_solana, "POLL_SECONDS", 0.001)
+    monkeypatch.setattr(
+        local_solana,
+        "_managed_validator",
+        lambda *_: (12345, state.arguments) if state.running else None,
+    )
+    monkeypatch.setattr(
+        local_solana,
+        "_process_arguments",
+        lambda *_: state.arguments if state.running else [],
+    )
+    monkeypatch.setattr(local_solana, "_request_validator_exit", terminate)
     return state
 
 
@@ -122,6 +148,7 @@ async def test_starts_detached_validator_and_waits_for_finalized_funding(local_c
     assert len(state.starts) == 1
     args, kwargs = state.starts[0]
     assert str(state.ledger) in args and "--reset" not in args
+    assert args[args.index("--limit-blockstore-size") + 1] == "18446744073709551615"
     assert kwargs["start_new_session"] is True
     assert kwargs["cwd"] == state.workspace
     assert Path(kwargs["env"]["TMPDIR"]).is_relative_to(state.workspace)
@@ -245,3 +272,28 @@ async def test_concurrent_setup_starts_only_one_validator(local_chain):
         local_solana.ensure_local_solana(local_chain.workspace),
     )
     assert len(local_chain.starts) == 1
+
+
+@pytest.mark.asyncio
+async def test_upgrades_old_pruning_policy_without_changing_identity(local_chain):
+    state = local_chain
+    state.arguments = [str(state.binary), "--ledger", str(state.ledger), "--quiet"]
+    original_genesis = (state.ledger / "genesis.bin").read_bytes()
+    original_payer = (state.directory / "payer.json").read_bytes()
+    config = await local_solana.ensure_local_solana(state.workspace)
+    assert state.exits == [12345]
+    assert len(state.starts) == 1
+    assert config.expected_genesis_hash == state.genesis
+    assert (state.ledger / "genesis.bin").read_bytes() == original_genesis
+    assert (state.directory / "payer.json").read_bytes() == original_payer
+    assert "--reset" not in state.starts[0][0]
+
+
+@pytest.mark.asyncio
+async def test_refuses_reuse_when_retention_process_cannot_be_identified(
+    local_chain, monkeypatch
+):
+    monkeypatch.setattr(local_solana, "_managed_validator", lambda *_: None)
+    with pytest.raises(RuntimeError, match="retention"):
+        await local_solana.ensure_local_solana(local_chain.workspace)
+    assert not local_chain.starts and not local_chain.exits

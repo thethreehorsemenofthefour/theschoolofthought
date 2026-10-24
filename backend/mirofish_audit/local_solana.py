@@ -21,6 +21,121 @@ from .solana import PROJECT_ROOT, AuditConfig, RpcError, SolanaClient
 
 POLL_SECONDS = 0.25
 SETUP_TIMEOUT = 90
+# Agave v4.3.2's CLI has no cleanup-off switch; zero purges every eligible slot.
+# https://github.com/anza-xyz/agave/blob/v4.3.2/ledger/src/blockstore/cleanup_service.rs
+BLOCKSTORE_SHRED_LIMIT = (1 << 64) - 1
+
+
+def _argument(arguments, name):
+    for index, value in enumerate(arguments):
+        if value.startswith(name + "="):
+            return value.split("=", 1)[1]
+        if value == name and index + 1 < len(arguments):
+            return arguments[index + 1]
+    return None
+
+
+def _process_arguments(pid):
+    try:
+        process = Path(f"/proc/{pid}")
+        if process.stat().st_uid != os.getuid():
+            return []
+        return [
+            os.fsdecode(value)
+            for value in (process / "cmdline").read_bytes().split(b"\0")
+            if value
+        ]
+    except OSError:
+        return []
+
+
+def _managed_validator(directory, binary, ledger):
+    try:
+        recorded = [int((directory / "validator.pid").read_text())]
+    except (OSError, ValueError):
+        recorded = []
+    candidates = recorded + [
+        int(path.name)
+        for path in Path("/proc").iterdir()
+        if path.name.isdigit() and int(path.name) not in recorded
+    ]
+    for pid in candidates:
+        arguments = _process_arguments(pid)
+        if (
+            arguments
+            and arguments[0] == str(binary)
+            and _argument(arguments, "--ledger") == str(ledger)
+        ):
+            return pid, arguments
+    return None
+
+
+async def _request_validator_exit(ledger, pid):
+    # Native admin exit requests a fastboot snapshot before shutting down.
+    # https://github.com/anza-xyz/agave/blob/v4.3.2/validator/src/admin_rpc_service.rs
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_unix_connection(str(ledger / "admin.rpc")), 3
+    )
+    try:
+        for identity, method in ((1, "pid"), (2, "exit")):
+            writer.write(
+                json.dumps(
+                    {"jsonrpc": "2.0", "id": identity, "method": method, "params": []}
+                ).encode()
+                + b"\n"
+            )
+            await writer.drain()
+            response = json.loads(await asyncio.wait_for(reader.readline(), 3))
+            if (
+                response.get("error")
+                or response.get("id") != identity
+                or (method == "pid" and response.get("result") != pid)
+            ):
+                raise RuntimeError(
+                    "Local Solana admin identity does not match the owned validator"
+                )
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+async def _launch_validator(workspace, binary, directory, ledger):
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise RuntimeError(
+            "The project-local Solana validator binary is missing; no software was downloaded"
+        )
+    (workspace / ".local/tmp").mkdir(parents=True, exist_ok=True)
+    (workspace / ".local/cache").mkdir(parents=True, exist_ok=True)
+    with (directory / "validator-test-app.log").open("ab", buffering=0) as output:
+        process = await asyncio.to_thread(
+            subprocess.Popen,
+            [
+                str(binary),
+                "--ledger",
+                str(ledger),
+                "--config",
+                str(directory / "cli-config.yml"),
+                "--bind-address",
+                "127.0.0.1",
+                "--rpc-port",
+                "8899",
+                "--limit-blockstore-size",
+                str(BLOCKSTORE_SHRED_LIMIT),
+                "--quiet",
+            ],
+            cwd=workspace,
+            env={
+                **os.environ,
+                "TMPDIR": str(workspace / ".local/tmp"),
+                "XDG_CACHE_HOME": str(workspace / ".local/cache"),
+            },
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    (directory / "validator.pid").write_text(f"{process.pid}\n")
+    return process
 
 
 def _cancelled(stop):
@@ -147,50 +262,23 @@ async def ensure_local_solana(workspace=PROJECT_ROOT, stop=None):
                 except RpcError:
                     return None
 
-            genesis = await ready()
-            if genesis is None:
-                if not binary.is_file() or not os.access(binary, os.X_OK):
-                    raise RuntimeError(
-                        "The project-local Solana validator binary is missing; no software was downloaded"
-                    )
-                (workspace / ".local/tmp").mkdir(parents=True, exist_ok=True)
-                (workspace / ".local/cache").mkdir(parents=True, exist_ok=True)
-                log = directory / "validator-test-app.log"
-                with log.open("ab", buffering=0) as output:
-                    process = await asyncio.to_thread(
-                        subprocess.Popen,
-                        [
-                            str(binary),
-                            "--ledger",
-                            str(ledger),
-                            "--config",
-                            str(directory / "cli-config.yml"),
-                            "--bind-address",
-                            "127.0.0.1",
-                            "--rpc-port",
-                            "8899",
-                            "--quiet",
-                        ],
-                        cwd=workspace,
-                        env={
-                            **os.environ,
-                            "TMPDIR": str(workspace / ".local/tmp"),
-                            "XDG_CACHE_HOME": str(workspace / ".local/cache"),
-                        },
-                        stdin=subprocess.DEVNULL,
-                        stdout=output,
-                        stderr=subprocess.STDOUT,
-                        start_new_session=True,
-                    )
-                (directory / "validator.pid").write_text(f"{process.pid}\n")
+            async def start_validator():
+                process = await _launch_validator(workspace, binary, directory, ledger)
                 while (genesis := await ready()) is None:
                     if process.poll() is not None:
                         raise RuntimeError(
-                            f"Local Solana stopped during startup; inspect {log}"
+                            "Local Solana stopped during startup; inspect .local/solana/validator-test-app.log"
                         )
                     await _pause(
-                        stop, deadline, f"Local Solana has not started; inspect {log}"
+                        stop,
+                        deadline,
+                        "Local Solana has not started; inspect .local/solana/validator-test-app.log",
                     )
+                return genesis
+
+            genesis = await ready()
+            if genesis is None:
+                genesis = await start_validator()
             _cancelled(stop)
             if not isinstance(genesis, str) or not genesis:
                 raise ValueError("The local validator returned an invalid genesis hash")
@@ -245,6 +333,35 @@ async def ensure_local_solana(workspace=PROJECT_ROOT, stop=None):
                 raise ValueError(
                     "Local Solana genesis does not match existing audit history"
                 )
+            managed = _managed_validator(directory, binary, ledger)
+            if managed is None:
+                raise RuntimeError(
+                    "Cannot verify local Solana retention for the running process; use scripts/start_local_solana.sh"
+                )
+            pid, arguments = managed
+            if _argument(arguments, "--limit-blockstore-size") != str(
+                BLOCKSTORE_SHRED_LIMIT
+            ):
+                if _process_arguments(pid) != arguments:
+                    raise RuntimeError(
+                        "Local Solana process changed while checking retention"
+                    )
+                await _request_validator_exit(ledger, pid)
+                while _process_arguments(pid) == arguments:
+                    await _pause(
+                        stop,
+                        deadline,
+                        "Local Solana has not stopped for its retention upgrade",
+                    )
+                resumed_genesis = await start_validator()
+                if (
+                    resumed_genesis != genesis
+                    or (await client.rpc("getIdentity")).get("identity")
+                    != validator_identity
+                ):
+                    raise ValueError(
+                        "The local Solana identity changed during its retention upgrade"
+                    )
             balance = await client.rpc(
                 "getBalance", [signer, {"commitment": "finalized"}]
             )
@@ -275,6 +392,7 @@ async def ensure_local_solana(workspace=PROJECT_ROOT, stop=None):
                 identity_path,
                 {
                     "genesis_hash": genesis,
+                    "blockstore_shred_limit": str(BLOCKSTORE_SHRED_LIMIT),
                     "validator_identity": validator_identity,
                     "signer": signer,
                     "genesis_file_sha256": hashlib.sha256(

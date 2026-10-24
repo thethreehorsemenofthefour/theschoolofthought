@@ -270,6 +270,13 @@ Automatic setup pins the ledger genesis, validator identity, signer, and genesis
 file fingerprint in `.local/solana/identity.json`. It refuses a changed or missing
 original ledger/signer rather than silently replacing existing audit history.
 
+Managed startup disables automatic block cleanup using the pinned validator's
+maximum supported shred threshold. An owned validator with the old pruning
+setting is shut down through its admin RPC and restarted on the same ledger.
+The ledger can grow, so preserve it and its backups and keep sufficient disk
+space. Older development blocks already removed by the previous default cannot
+be restored; their local audit records remain readable.
+
 ## APIs and saved files
 
 The local app accepts same-origin JSON writes and provides:
