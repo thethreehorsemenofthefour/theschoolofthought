@@ -151,7 +151,13 @@ successful audited run.
 
 ## Inspect the results and decisions
 
-The Results section shows the final synthesized output when recorded, the
+The workspace uses MiroFish's graph-and-inspector layout. **Graph**, **Split**,
+and **Inspector** choose the visible panes. **New run**, **Settings**, and
+**Activity** open compact control panels; run history stays in the run selector.
+On narrow screens the panes stack. Graph nodes and decision buttons support
+keyboard selection.
+
+**Final result** shows the synthesized output when recorded. The workspace exposes the
 original context, publication status, and run details. The details include the
 selected role models, planned steps, swarm size, run identity, ledger genesis,
 signer, record counts, and errors when present.
@@ -161,6 +167,11 @@ spawned member to inspect its instructions, individual context, identity, model,
 and counts of decisions and outcomes. Swarm-member counts exclude the
 orchestrator. Recorded declarations take precedence over later edits to local
 scenario/configuration files.
+
+Planning decisions show the summary, stated reasons, generated member names and
+instructions, and applied step count. Complete plan JSON and record metadata
+remain available under **Record details**. Member outputs remain complete;
+input context and receipts can be expanded separately.
 
 Use **First**, **Previous**, **Next**, and **Last**, or left/right arrow keys when
 focus is outside an editable or scrollable field. The selected decision remains

@@ -21,7 +21,8 @@ def test_app_starts_without_keys_and_serves_buildless_ui(app):
     client = app.test_client()
     response = client.get("/")
     assert response.status_code == 200
-    assert b"Swarm Audit Test Suite" in response.data
+    assert b'id="run-form"' in response.data
+    assert b'id="member-select"' in response.data
     assert client.get("/static/app.js").status_code == 200
     settings = client.get("/api/settings").json["settings"]
     assert settings["provider"] == "gemini"
@@ -527,3 +528,16 @@ def test_old_synthetic_runs_and_jobs_are_not_exposed(app):
     assert client.get(f"/api/runs/{run}").status_code == 404
     assert store.status(run)["records"] == 1
     store.close()
+
+
+def test_run_title_is_readable_without_modifying_arbitrary_input(app):
+    from mirofish_audit.testing_app import context_title
+
+    context = {
+        "purpose": "Background",
+        "task": "Compare A and B",
+        "records": [None, False, 0],
+    }
+    assert context_title(context) == "Compare A and B"
+    assert context["records"] == [None, False, 0]
+    assert context_title({"unfamiliar": [False, 0]}) == '{"unfamiliar": [false, 0]}'

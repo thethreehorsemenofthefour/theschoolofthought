@@ -181,6 +181,27 @@ audit trail. It is updated with each implementation milestone.
 - Local inference requires no API key. The previously supplied Gemini settings
   are retained only in an ignored, owner-only local backup; active settings use
   the local server. Weights and private settings are excluded from Git.
+- Managed inference uses schema-constrained metadata envelopes, retaining any
+  JSON type for output and member context. Actual wire tests demonstrated that
+  the pinned server needs the nested `json_schema.schema` wrapper; a constant
+  test proves enforcement. Other providers retain JSON-object compatibility.
+
+## 10. MiroFish inspection workspace
+
+- Adapted graph/inspector layout ideas from the original `MainView.vue`,
+  `SimulationRunView.vue`, and `GraphPanel.vue`. Original frontend sources remain
+  the reference; the local testing UI reuses its existing dependency-free assets.
+- Added Graph/Split/Inspector controls, actual context-input edges, graph-node
+  selection, and an accessible decision timeline. Visible graph edges are
+  bounded; the export retains the complete relationship data.
+- Made the graph and selected member the two main panes, removed the permanent
+  activity rail and decorative workflow numbering, and consolidated New run,
+  Settings, and Activity into a compact control row.
+- Render generated members and instructions as readable team data, place summary
+  and reasons first, and retain complete JSON under Record details. Empty
+  observations are hidden and failed runs show their actual error.
+- Run labels use a supplied title/task/question when available, while preserving
+  the complete arbitrary input in the immutable record and context inspector.
 
 ## File inventory relative to the baseline
 
@@ -216,10 +237,23 @@ skills directory as an explicit exception; they are not app runtime dependencies
 
 These are observed results; pending work is not described as successful.
 
+- Final standard suite: **309 passed, 4 skipped**. Browser layout checks at
+  320, 768, 1024, and 1440 CSS pixels found no document overflow; the viewport was
+  reset and the two-pane layout was inspected at the user's actual browser size.
+- Real local Q4 run: the orchestrator generated one arithmetic specialist and
+  one step, then synthesized `4`. Exactly three model calls produced nine
+  finalized records in eight self-hosted Solana transactions. All three decision
+  records were independently reconstructed and verified through the app API.
+- Later inspection found the test-validator's default cleanup had removed older
+  blocks, so those development runs can report unavailable on-chain history.
+  Their complete local records remain readable; retention setup is corrected
+  separately rather than claiming that pruned blocks can be recovered.
+- The complete 1,117,320,736-byte quantized model matches its pinned SHA-256.
+  Local native JSON generation, health, discovery, and browser-origin checks
+  passed. No hosted-model credentials were used for this successful run.
 - Managed local-model setup and app integration: **290 passed, 4 skipped**.
   Ten focused startup tests cover reuse, missing assets, checksum failures,
-  foreign services, cancellation, and offline process arguments. Live inference
-  awaits completion and checksum verification of the model download.
+  foreign services, cancellation, and offline process arguments.
 - Orchestration changes: **280 passed, 4 skipped**. An in-memory mutation removing
   the model-only/manual-member guard caused three regression cases to fail.
 - Live Gemini model discovery authenticated successfully. Generation attempts
@@ -255,5 +289,6 @@ These are observed results; pending work is not described as successful.
   fixture. These measurements are machine- and payload-dependent.
 - Devnet RPC was reachable, but its faucet returned HTTP 429. Following the
   user's updated instruction, subsequent verification uses the local validator
-  only. The first three implementation commits were pushed; later commits remain
-  local while external service calls are paused.
+  only. GitHub pushes were initially paused with external service calls, then
+  resumed after the user's explicit authorization. Implementation changes are
+  pushed to `feat/solana-decision-audit`; private settings and weights are ignored.

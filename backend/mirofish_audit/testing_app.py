@@ -158,6 +158,11 @@ class Settings:
 
 
 def context_title(context):
+    if isinstance(context, dict):
+        for key in ("title", "task", "question"):
+            if isinstance(context.get(key), str) and context[key].strip():
+                context = context[key]
+                break
     text = (
         context if isinstance(context, str) else json.dumps(context, ensure_ascii=False)
     )
