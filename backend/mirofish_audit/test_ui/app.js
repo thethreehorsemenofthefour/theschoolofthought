@@ -522,7 +522,7 @@ async function refreshModels() {
   try {
     const data = await api("/api/models", { method: "POST", body: {} });
     for (const model of data.models || []) $("model-options").append(new Option(model.id, model.id));
-    $("model-status").textContent = data.models?.length ? `${data.models.length} models available.` : "No models returned. Enter a model ID.";
+    $("model-status").textContent = data.models?.length ? `${data.models.length} model${data.models.length === 1 ? "" : "s"} available.` : "No models returned. Enter a model ID.";
   } catch (error) { $("model-status").textContent = errorMessage(error); }
   finally { $("refresh-models").disabled = false; }
 }
