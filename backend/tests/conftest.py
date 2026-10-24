@@ -3,3 +3,5 @@
 import os
 
 os.environ.setdefault("MIROFISH_AUDIT_ENABLED", "false")
+
+pytest_plugins = ("audit_fixtures",)

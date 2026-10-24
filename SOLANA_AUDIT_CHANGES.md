@@ -64,6 +64,55 @@ audit trail. It is updated with each implementation milestone.
   integration tests with a deterministic local CAMEL model.
 - Formatted only the new audit package and its tests during this milestone.
 
+## 5. Recovery and verification hardening
+
+- Persist the signing slot with each transaction and refuse expired-transaction
+  replacement when the RPC has pruned the history needed to resolve its outcome.
+  Existing outboxes gain this column without modifying anchored event payloads.
+- Keep transient cluster-identity RPC failures inside the publication retry loop.
+- Record uncertain tool execution as `outcome_unknown`, and retain explicit
+  `success: false` responses as known failures.
+- Added a universal 1 MiB canonical-event limit. Oversized decisions fail before
+  action execution; outcome-persistence failures remain explicit capture errors.
+  Accepted content is never truncated.
+- Made capture-persistence errors sticky so framework exception handling cannot
+  conceal missing records or release a round with incomplete capture.
+- The local airdrop command now waits for finalized faucet funding before return.
+- Added six recovery tests covering interrupted decisions, private local keys,
+  exclusive leases, RPC restarts, pruned history, and tampered transaction data.
+- Added a native interview integration case and an offline durable-recording
+  benchmark in `scripts/benchmark_audit.py`.
+- Retain a WAL connection across appends to avoid a full checkpoint after every
+  event while preserving `synchronous=FULL` durability.
+- Added run/sequence and transaction-state indexes for paginated reads, graph
+  snapshots, and bounded publisher reconciliation as histories grow.
+- Reconcile batch finality even when its transactions were finalized before a
+  publisher crash, allowing recovery to settle the batch without resubmission.
+- Revalidate cluster identity after outages and before new signing. Enrich
+  referenced-agent graph stubs when their entity identity becomes available.
+- Added seven edge-case regressions and moved the shared signed-RPC test fixture
+  into `backend/tests/audit_fixtures.py`.
+
+## File inventory relative to the baseline
+
+| Changed original files | Change |
+| --- | --- |
+| `.env.example`, `.gitignore` | Local Solana settings and exclusions for generated artifacts |
+| `README.md` | Links to audit setup and this inventory |
+| `backend/app/__init__.py`, `backend/app/api/simulation.py` | Register audit APIs and expose audit run status |
+| `backend/app/services/simulation_runner.py` | Audit startup validation and final completion checks |
+| `backend/pyproject.toml`, `backend/requirements.txt`, `backend/uv.lock` | Pin signing dependency and package the audit module |
+| `backend/scripts/run_twitter_simulation.py`, `backend/scripts/run_reddit_simulation.py`, `backend/scripts/run_parallel_simulation.py` | Capture integration, shared round barriers, initial-event handling |
+
+| Added files | Purpose |
+| --- | --- |
+| `backend/mirofish_audit/*.py` | Canonical records, durable store, capture, leases, runtime barriers, codec, RPC publication, reads, and CLI |
+| `backend/app/api/audit.py` | Read and verification routes |
+| `backend/tests/conftest.py`, `backend/tests/audit_fixtures.py`, `backend/tests/test_audit_*.py` | Shared fixtures, unit regressions, and opt-in native integration checks |
+| `scripts/project_env.sh`, `scripts/install_local_solana.py`, `scripts/start_local_solana.sh` | Project-local tools, persistent validator, and cache setup |
+| `scripts/benchmark_audit.py` | Offline recording and batching measurements |
+| `SOLANA_AUDIT.md`, `SOLANA_AUDIT_CHANGES.md` | Usage documentation and complete change inventory |
+
 ## Design boundary
 
 The trail records explicit high-level decision summaries and observed outcomes.
@@ -72,19 +121,26 @@ frontend are outside this change. All generated files stay in this checkout.
 
 ## Validation
 
-Implementation and network validation results will be recorded below as they
-are completed. A pending submission is never described as finalized.
+These are observed results; pending work is not described as successful.
 
-- Foundation: six focused tests pass, including concurrent append chains and
-  corrupt/missing multilingual Memo chunks.
-- Foundation + publisher: 11 tests pass. These use real signed transaction bytes
-  with a simulated RPC; live network validation remains pending.
-- Foundation + publisher + runtime: 15 tests pass; runner sources compile.
-- Locked backend dependency environment: all 148 backend tests pass.
+- Locked backend dependency environment: the final standard suite passed
+  **189 tests** across `backend/tests` and `tests`; the four opt-in native cases
+  were skipped in that run and are checked separately against local Solana.
+- Publisher and recovery checks: 11 focused tests passed using real signed
+  transaction bytes with a simulated RPC.
 - Live self-hosted Solana: seven records finalized in three transactions and
   independently recovered and verified, with zero pending records.
-- Devnet RPC was reachable, but its faucet returned HTTP 429. Following the
-  user's updated instruction, verification now uses the local validator only.
-
 - Native self-hosted integration: all three runners pass (Twitter, Reddit, and
   parallel), with equal audited/baseline model-call counts and finalized records.
+- Native interview integration: passed with the ordinary answer preserved and
+  exactly one model call.
+- Final native rerun: all four cases passed together against the self-hosted
+  validator after the recovery and persistence fixes (170.61 seconds).
+- Local 1,000-event benchmark: mean durable append 1.268 ms, p95 1.574 ms,
+  encoding 75.33 ms, 307 memos / 154 estimated transactions at one checkpoint.
+  The previous per-event connection lifecycle averaged 3.349 ms on the same
+  fixture. These measurements are machine- and payload-dependent.
+- Devnet RPC was reachable, but its faucet returned HTTP 429. Following the
+  user's updated instruction, subsequent verification uses the local validator
+  only. The first three implementation commits were pushed; later commits remain
+  local while external service calls are paused.

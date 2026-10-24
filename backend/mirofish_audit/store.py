@@ -3,6 +3,7 @@
 import json
 import sqlite3
 import uuid
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -27,9 +28,11 @@ class AuditStore:
                     platform TEXT NOT NULL, round_num INTEGER NOT NULL,
                     agent_id INTEGER, kind TEXT NOT NULL, payload TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS event_stream ON events(run_id,platform,agent_id,sequence);
+                CREATE INDEX IF NOT EXISTS event_run_sequence ON events(run_id,sequence);
                 CREATE TABLE IF NOT EXISTS graph_nodes (
                     node_id TEXT PRIMARY KEY, run_id TEXT NOT NULL,
                     created_sequence INTEGER NOT NULL, payload TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS graph_run_sequence ON graph_nodes(run_id,created_sequence);
                 CREATE TABLE IF NOT EXISTS batches (
                     batch_id TEXT PRIMARY KEY, run_id TEXT NOT NULL,
                     first_sequence INTEGER NOT NULL, last_sequence INTEGER NOT NULL,
@@ -44,12 +47,32 @@ class AuditStore:
                     transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
                     run_id TEXT NOT NULL, wire BLOB NOT NULL, signature TEXT NOT NULL UNIQUE,
                     last_valid_height INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'signed',
-                    slot INTEGER, error TEXT);
+                    slot INTEGER, error TEXT, first_slot INTEGER NOT NULL DEFAULT 0);
+                CREATE INDEX IF NOT EXISTS transaction_run_state ON transactions(run_id,state);
                 CREATE TRIGGER IF NOT EXISTS immutable_events_update
                     BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'immutable event'); END;
                 CREATE TRIGGER IF NOT EXISTS immutable_events_delete
                     BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'immutable event'); END;
             """)
+            if "first_slot" not in {
+                row[1] for row in db.execute("PRAGMA table_info(transactions)")
+            }:
+                db.execute("BEGIN IMMEDIATE")
+                if "first_slot" not in {
+                    row[1] for row in db.execute("PRAGMA table_info(transactions)")
+                }:
+                    db.execute(
+                        "ALTER TABLE transactions ADD COLUMN first_slot INTEGER NOT NULL DEFAULT 0"
+                    )
+        # Keep the WAL open between short transactions. Otherwise closing the
+        # last connection checkpoints the database after every agent event.
+        # Each write still uses its own FULL-synchronous committed transaction.
+        keeper = sqlite3.connect(self.path, check_same_thread=False)
+        keeper.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        self._close_keeper = weakref.finalize(self, keeper.close)
+
+    def close(self):
+        self._close_keeper()
 
     @contextmanager
     def connect(self):
@@ -57,6 +80,7 @@ class AuditStore:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA synchronous=FULL")
+        db.execute("PRAGMA temp_store=MEMORY")
         try:
             with db:
                 yield db
@@ -126,6 +150,11 @@ class AuditStore:
                 previous_id=previous[0] if previous else None,
             )
             record["event_id"] = digest(record)
+            payload = canonical(record).decode()
+            if len(payload.encode()) > 1024 * 1024:
+                raise ValueError(
+                    "Audit event exceeds the 1 MiB limit; split the content before recording"
+                )
             db.execute(
                 "INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
                 (
@@ -136,7 +165,7 @@ class AuditStore:
                     round_num,
                     agent_id,
                     kind,
-                    canonical(record).decode(),
+                    payload,
                 ),
             )
             nodes = []
@@ -175,7 +204,9 @@ class AuditStore:
                         }
                     )
             db.executemany(
-                "INSERT OR IGNORE INTO graph_nodes VALUES (?,?,?,?)",
+                """INSERT INTO graph_nodes VALUES (?,?,?,?) ON CONFLICT(node_id) DO UPDATE
+                   SET payload=json_patch(graph_nodes.payload,excluded.payload)
+                   WHERE json_extract(excluded.payload,'$.entity_uuid') IS NOT NULL""",
                 [
                     (node["id"], run_id, sequence, canonical(node).decode())
                     for node in nodes

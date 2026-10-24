@@ -162,6 +162,7 @@ class MemoPublisher:
             raise ValueError("Recovery requires the original Solana cluster and signer")
 
     async def _sign_pending(self):
+        signing_identity_checked = False
         with self.store.connect() as db:
             active = db.execute(
                 "SELECT COUNT(*) FROM transactions WHERE run_id=? AND state IN ('signed','submitted')",
@@ -176,18 +177,26 @@ class MemoPublisher:
                 ).fetchall()
             if not parts:
                 break
-            blockhash = (
-                await self.client.rpc(
-                    "getLatestBlockhash", [{"commitment": "confirmed"}]
-                )
-            )["value"]
+            if not signing_identity_checked:
+                await self.check_identity()
+                signing_identity_checked = True
+            context = await self.client.rpc(
+                "getLatestBlockhash", [{"commitment": "confirmed"}]
+            )
+            blockhash = context["value"]
             wire = self.client.sign([p["memo"] for p in parts], blockhash["blockhash"])
             signature = str(Transaction.from_bytes(wire).signatures[0])
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 cursor = db.execute(
-                    "INSERT INTO transactions(run_id,wire,signature,last_valid_height) VALUES (?,?,?,?)",
-                    (self.run_id, wire, signature, blockhash["lastValidBlockHeight"]),
+                    "INSERT INTO transactions(run_id,wire,signature,last_valid_height,first_slot) VALUES (?,?,?,?,?)",
+                    (
+                        self.run_id,
+                        wire,
+                        signature,
+                        blockhash["lastValidBlockHeight"],
+                        context["context"]["slot"],
+                    ),
                 )
                 for part in parts:
                     db.execute(
@@ -202,6 +211,7 @@ class MemoPublisher:
                 (self.run_id,),
             ).fetchall()
         if not rows:
+            self._settle_batches()
             return
         statuses = (
             await self.client.rpc(
@@ -242,6 +252,13 @@ class MemoPublisher:
                         )
                     )["value"][0]
                     if check is None:
+                        first_available = await self.client.rpc(
+                            "getFirstAvailableBlock"
+                        )
+                        if not row["first_slot"] or first_available > row["first_slot"]:
+                            raise RpcError(
+                                "Required transaction history is unavailable; use an archival RPC on the original cluster"
+                            )
                         with self.store.connect() as db:
                             db.execute(
                                 "UPDATE transactions SET state='expired' WHERE transaction_id=?",
@@ -269,6 +286,11 @@ class MemoPublisher:
                     "UPDATE transactions SET state='submitted' WHERE transaction_id=?",
                     (row["transaction_id"],),
                 )
+        self._settle_batches()
+
+    def _settle_batches(self):
+        # A crash can occur after committing a transaction receipt and before
+        # updating its batch. Recovery must settle even with no active wire.
         with self.store.connect() as db:
             db.execute(
                 """UPDATE batches SET state='finalized' WHERE run_id=? AND NOT EXISTS (
@@ -304,6 +326,7 @@ class MemoPublisher:
                 self.store.set_status(self.run_id, "waiting_for_finality")
                 delay = self.client.config.poll_seconds
             except RpcError as exc:
+                identity_checked = False
                 self.store.set_status(self.run_id, "waiting_for_finality", str(exc))
                 delay = min(max(delay * 2, 1), 30)
             if self.store.status(self.run_id)["pending_records"]:

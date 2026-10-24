@@ -258,13 +258,6 @@ class AuditRuntime:
                 future.set_exception(CaptureError(self.failure))
                 future.exception()  # observed even if the peer was cancelled
 
-    async def guard(self, awaitable):
-        try:
-            return await awaitable
-        except BaseException as exc:
-            await self.abort(exc)
-            raise
-
     async def complete(self):
         try:
             if self.failure or (self.stop and self.stop.is_set()):
@@ -283,6 +276,7 @@ class AuditRuntime:
             self.store.set_status(self.run_id, "completed")
         finally:
             await self.client.close()
+            self.store.close()
             if self.lease:
                 self.lease.release()
 
@@ -300,6 +294,7 @@ async def audit_session(simulation_dir, config, platforms, stop=None):
         if runtime:
             await runtime.abort(exc)
             await runtime.client.close()
+            runtime.store.close()
             if runtime.lease:
                 runtime.lease.release()
         raise

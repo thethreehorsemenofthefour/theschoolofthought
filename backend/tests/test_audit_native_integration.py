@@ -31,7 +31,18 @@ def fixture_model():
             self.calls += 1
             message = {"role": "assistant", "content": "Done"}
             finish = "stop"
-            if messages[-1]["role"] != "tool":
+            if "Return only a JSON object" in (messages[-1].get("content") or ""):
+                message["content"] = json.dumps(
+                    {
+                        "answer": "A plain fixture interview answer",
+                        "decision_summary": "Express support for the proposal",
+                        "selection_reasons": [
+                            "The proposal fits the fixture's stated priority"
+                        ],
+                        "salient_observations": ["This is a local integration fixture"],
+                    }
+                )
+            elif messages[-1]["role"] != "tool":
                 args = {"content": "A fixture-generated public post"}
                 schema = next(
                     t for t in tools if t["function"]["name"] == "create_post"
@@ -163,7 +174,9 @@ async def test_native_runners_publish_all_decisions_without_extra_model_calls(
         monkeypatch.setenv("MIROFISH_AUDIT_ENABLED", "true" if audited else "false")
         monkeypatch.setenv("SOLANA_RPC_URL", "http://127.0.0.1:8899")
         if platform == "parallel":
-            monkeypatch.setattr(module, "create_model", lambda *args, _model=model, **kwargs: _model)
+            monkeypatch.setattr(
+                module, "create_model", lambda *args, _model=model, **kwargs: _model
+            )
             monkeypatch.setattr(
                 sys,
                 "argv",
@@ -179,7 +192,9 @@ async def test_native_runners_publish_all_decisions_without_extra_model_calls(
             await module.main()
         else:
             runner_class = getattr(module, f"{platform.title()}SimulationRunner")
-            monkeypatch.setattr(runner_class, "_create_model", lambda self, _model=model: _model)
+            monkeypatch.setattr(
+                runner_class, "_create_model", lambda self, _model=model: _model
+            )
             runner = runner_class(str(config_path), wait_for_commands=False)
             await runner.run(max_rounds=1)
         counts.append(model.calls)
@@ -224,3 +239,60 @@ async def test_native_runners_publish_all_decisions_without_extra_model_calls(
                     )
     assert counts[0] == counts[1]
     assert counts[1] > 0
+
+
+@pytest.mark.asyncio
+async def test_native_interview_preserves_plain_answer_and_publishes_summary(
+    tmp_path, monkeypatch
+):
+    import oasis
+    from mirofish_audit.runtime import audit_session
+    from oasis import ActionType, ManualAction
+    from oasis.social_agent.agents_generator import generate_twitter_agent_graph
+    from oasis.social_platform.platform import Platform
+
+    async def no_embedding_recommendations(self):
+        pass
+
+    monkeypatch.setattr(Platform, "update_rec_table", no_embedding_recommendations)
+    monkeypatch.setenv("MIROFISH_AUDIT_ENABLED", "true")
+    monkeypatch.setenv("SOLANA_RPC_URL", "http://127.0.0.1:8899")
+    config_path = profiles(tmp_path / "interview")
+    model = fixture_model()
+    graph = await generate_twitter_agent_graph(
+        str(config_path.parent / "twitter_profiles.csv"), model=model
+    )
+    db_path = config_path.parent / "twitter_simulation.db"
+    env = oasis.make(
+        agent_graph=graph,
+        platform=oasis.DefaultPlatformType.TWITTER,
+        database_path=str(db_path),
+    )
+    async with audit_session(
+        config_path.parent, json.loads(config_path.read_text()), ["twitter"]
+    ) as audit:
+        await env.reset()
+        try:
+            audit.bind(env, "twitter")
+            await env.step(
+                {
+                    graph.get_agent(0): ManualAction(
+                        ActionType.INTERVIEW, {"prompt": "What is your position?"}
+                    )
+                }
+            )
+            with sqlite3.connect(db_path) as db:
+                trace = json.loads(
+                    db.execute(
+                        "SELECT info FROM trace WHERE action='interview'"
+                    ).fetchone()[0]
+                )
+            assert trace["response"] == "A plain fixture interview answer"
+            assert model.calls == 1
+            decisions = [
+                e for e in audit.store.iterate(audit.run_id) if e["kind"] == "decision"
+            ]
+            assert len(decisions) == 1 and decisions[0]["action"] == "INTERVIEW"
+        finally:
+            await env.close()
+    assert audit.store.status(audit.run_id)["pending_records"] == 0

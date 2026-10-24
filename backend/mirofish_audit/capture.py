@@ -45,15 +45,21 @@ class AgentCapture:
         self.interview = None
 
     def append(self, kind, **fields):
-        return self.runtime.store.append(
-            self.runtime.run_id,
-            kind,
-            platform=self.platform,
-            round_num=self.round_num,
-            agent_id=self.agent_id,
-            entity_uuid=self.entity_uuid,
-            **fields,
-        )
+        try:
+            return self.runtime.store.append(
+                self.runtime.run_id,
+                kind,
+                platform=self.platform,
+                round_num=self.round_num,
+                agent_id=self.agent_id,
+                entity_uuid=self.entity_uuid,
+                **fields,
+            )
+        except Exception:
+            # CAMEL converts tool exceptions into tool results. Keep a separate
+            # sticky failure so its catch cannot conceal a missing audit event.
+            self.errors.append("Audit persistence failed")
+            raise
 
     def fail(self, reason):
         self.errors.append(reason)
