@@ -36,6 +36,8 @@ _project_root = os.path.abspath(os.path.join(_backend_dir, '..'))
 sys.path.insert(0, _scripts_dir)
 sys.path.insert(0, _backend_dir)
 
+from mirofish_audit.runtime import audit_session
+
 # 加载项目根目录的 .env 文件（包含 LLM_API_KEY 等配置）
 from dotenv import load_dotenv
 _env_file = os.path.join(_project_root, '.env')
@@ -529,6 +531,11 @@ class TwitterSimulationRunner:
         return active_agents
     
     async def run(self, max_rounds: int = None):
+        async with audit_session(self.simulation_dir, self.config, ["twitter"], _shutdown_event) as audit:
+            self.audit = audit
+            await self._run(max_rounds)
+
+    async def _run(self, max_rounds: int = None):
         """运行Twitter模拟
         
         Args:
@@ -573,7 +580,7 @@ class TwitterSimulationRunner:
         profile_path = self._get_profile_path()
         if not os.path.exists(profile_path):
             print(f"错误: Profile文件不存在: {profile_path}")
-            return
+            raise FileNotFoundError(profile_path)
         
         self.agent_graph = await generate_twitter_agent_graph(
             profile_path=profile_path,
@@ -597,6 +604,9 @@ class TwitterSimulationRunner:
         )
         
         await self.env.reset()
+        if self.audit:
+            self.audit.bind(self.env, "twitter")
+            self.audit.begin_round("twitter", 0)
         print("环境初始化完成\n")
         
         # 初始化IPC处理器
@@ -615,22 +625,35 @@ class TwitterSimulationRunner:
                 content = post.get("content", "")
                 try:
                     agent = self.env.agent_graph.get_agent(agent_id)
-                    initial_actions[agent] = ManualAction(
+                    initial_action = ManualAction(
                         action_type=ActionType.CREATE_POST,
                         action_args={"content": content}
                     )
+                    if agent in initial_actions:
+                        if not isinstance(initial_actions[agent], list):
+                            initial_actions[agent] = [initial_actions[agent]]
+                        initial_actions[agent].append(initial_action)
+                    else:
+                        initial_actions[agent] = initial_action
                 except Exception as e:
                     print(f"  警告: 无法为Agent {agent_id}创建初始帖子: {e}")
+                    if self.audit:
+                        raise
             
             if initial_actions:
                 await self.env.step(initial_actions)
                 print(f"  已发布 {len(initial_actions)} 条初始帖子")
         
+        if self.audit:
+            await self.audit.end_round("twitter", 0, [p.get("poster_agent_id", 0) for p in initial_posts])
+
         # 主模拟循环
         print("\n开始模拟循环...")
         start_time = datetime.now()
         
         for round_num in range(total_rounds):
+            if _shutdown_event and _shutdown_event.is_set():
+                break
             # 计算当前模拟时间
             simulated_minutes = round_num * minutes_per_round
             simulated_hour = (simulated_minutes // 60) % 24
@@ -641,7 +664,12 @@ class TwitterSimulationRunner:
                 self.env, simulated_hour, round_num
             )
             
+            if self.audit:
+                self.audit.begin_round("twitter", round_num + 1)
+
             if not active_agents:
+                if self.audit:
+                    await self.audit.end_round("twitter", round_num + 1, [])
                 continue
             
             # 构建动作
@@ -652,6 +680,8 @@ class TwitterSimulationRunner:
             
             # 执行动作
             await self.env.step(actions)
+            if self.audit:
+                await self.audit.end_round("twitter", round_num + 1, [agent_id for agent_id, _ in active_agents])
             
             # 打印进度
             if (round_num + 1) % 10 == 0 or round_num == 0:

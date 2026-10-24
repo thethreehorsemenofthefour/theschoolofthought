@@ -156,6 +156,7 @@ def init_logging_for_simulation(simulation_dir: str):
 
 
 from action_logger import SimulationLogManager, PlatformActionLogger
+from mirofish_audit.runtime import audit_session
 
 try:
     from camel.models import ModelFactory
@@ -1103,7 +1104,8 @@ async def run_twitter_simulation(
     simulation_dir: str,
     action_logger: Optional[PlatformActionLogger] = None,
     main_logger: Optional[SimulationLogManager] = None,
-    max_rounds: Optional[int] = None
+    max_rounds: Optional[int] = None,
+    audit=None,
 ) -> PlatformSimulation:
     """运行Twitter模拟
     
@@ -1133,7 +1135,7 @@ async def run_twitter_simulation(
     profile_path = os.path.join(simulation_dir, "twitter_profiles.csv")
     if not os.path.exists(profile_path):
         log_info(f"错误: Profile文件不存在: {profile_path}")
-        return result
+        raise FileNotFoundError(profile_path)
     
     result.agent_graph = await generate_twitter_agent_graph(
         profile_path=profile_path,
@@ -1160,6 +1162,9 @@ async def run_twitter_simulation(
     )
     
     await result.env.reset()
+    if audit:
+        audit.bind(result.env, "twitter")
+        audit.begin_round("twitter", 0)
     log_info("环境已启动")
     
     if action_logger:
@@ -1184,10 +1189,16 @@ async def run_twitter_simulation(
             content = post.get("content", "")
             try:
                 agent = result.env.agent_graph.get_agent(agent_id)
-                initial_actions[agent] = ManualAction(
+                initial_action = ManualAction(
                     action_type=ActionType.CREATE_POST,
                     action_args={"content": content}
                 )
+                if agent in initial_actions:
+                    if not isinstance(initial_actions[agent], list):
+                        initial_actions[agent] = [initial_actions[agent]]
+                    initial_actions[agent].append(initial_action)
+                else:
+                    initial_actions[agent] = initial_action
                 
                 if action_logger:
                     action_logger.log_action(
@@ -1200,13 +1211,17 @@ async def run_twitter_simulation(
                     total_actions += 1
                     initial_action_count += 1
             except Exception:
-                pass
+                if audit:
+                    raise
         
         if initial_actions:
             await result.env.step(initial_actions)
             log_info(f"已发布 {len(initial_actions)} 条初始帖子")
     
     # 记录 round 0 结束
+    if audit:
+        await audit.end_round("twitter", 0, [p.get("poster_agent_id", 0) for p in initial_posts])
+
     if action_logger:
         action_logger.log_round_end(0, initial_action_count)
     
@@ -1244,7 +1259,12 @@ async def run_twitter_simulation(
         if action_logger:
             action_logger.log_round_start(round_num + 1, simulated_hour)
         
+        if audit:
+            audit.begin_round("twitter", round_num + 1)
+
         if not active_agents:
+            if audit:
+                await audit.end_round("twitter", round_num + 1, [])
             # 没有活跃agent时也记录round结束（actions_count=0）
             if action_logger:
                 action_logger.log_round_end(round_num + 1, 0)
@@ -1274,6 +1294,9 @@ async def run_twitter_simulation(
         if action_logger:
             action_logger.log_round_end(round_num + 1, round_action_count)
         
+        if audit:
+            await audit.end_round("twitter", round_num + 1, [agent_id for agent_id, _ in active_agents])
+
         if (round_num + 1) % 20 == 0:
             progress = (round_num + 1) / total_rounds * 100
             log_info(f"Day {simulated_day}, {simulated_hour:02d}:00 - Round {round_num + 1}/{total_rounds} ({progress:.1f}%)")
@@ -1295,7 +1318,8 @@ async def run_reddit_simulation(
     simulation_dir: str,
     action_logger: Optional[PlatformActionLogger] = None,
     main_logger: Optional[SimulationLogManager] = None,
-    max_rounds: Optional[int] = None
+    max_rounds: Optional[int] = None,
+    audit=None,
 ) -> PlatformSimulation:
     """运行Reddit模拟
     
@@ -1324,7 +1348,7 @@ async def run_reddit_simulation(
     profile_path = os.path.join(simulation_dir, "reddit_profiles.json")
     if not os.path.exists(profile_path):
         log_info(f"错误: Profile文件不存在: {profile_path}")
-        return result
+        raise FileNotFoundError(profile_path)
     
     result.agent_graph = await generate_reddit_agent_graph(
         profile_path=profile_path,
@@ -1351,6 +1375,9 @@ async def run_reddit_simulation(
     )
     
     await result.env.reset()
+    if audit:
+        audit.bind(result.env, "reddit")
+        audit.begin_round("reddit", 0)
     log_info("环境已启动")
     
     if action_logger:
@@ -1399,13 +1426,17 @@ async def run_reddit_simulation(
                     total_actions += 1
                     initial_action_count += 1
             except Exception:
-                pass
+                if audit:
+                    raise
         
         if initial_actions:
             await result.env.step(initial_actions)
             log_info(f"已发布 {len(initial_actions)} 条初始帖子")
     
     # 记录 round 0 结束
+    if audit:
+        await audit.end_round("reddit", 0, [p.get("poster_agent_id", 0) for p in initial_posts])
+
     if action_logger:
         action_logger.log_round_end(0, initial_action_count)
     
@@ -1443,7 +1474,12 @@ async def run_reddit_simulation(
         if action_logger:
             action_logger.log_round_start(round_num + 1, simulated_hour)
         
+        if audit:
+            audit.begin_round("reddit", round_num + 1)
+
         if not active_agents:
+            if audit:
+                await audit.end_round("reddit", round_num + 1, [])
             # 没有活跃agent时也记录round结束（actions_count=0）
             if action_logger:
                 action_logger.log_round_end(round_num + 1, 0)
@@ -1473,6 +1509,9 @@ async def run_reddit_simulation(
         if action_logger:
             action_logger.log_round_end(round_num + 1, round_action_count)
         
+        if audit:
+            await audit.end_round("reddit", round_num + 1, [agent_id for agent_id, _ in active_agents])
+
         if (round_num + 1) % 20 == 0:
             progress = (round_num + 1) / total_rounds * 100
             log_info(f"Day {simulated_day}, {simulated_hour:02d}:00 - Round {round_num + 1}/{total_rounds} ({progress:.1f}%)")
@@ -1570,84 +1609,86 @@ async def main():
     log_manager.info(f"  - Reddit动作: reddit/actions.jsonl")
     log_manager.info("=" * 60)
     
-    start_time = datetime.now()
-    
-    # 存储两个平台的模拟结果
-    twitter_result: Optional[PlatformSimulation] = None
-    reddit_result: Optional[PlatformSimulation] = None
-    
-    if args.twitter_only:
-        twitter_result = await run_twitter_simulation(config, simulation_dir, twitter_logger, log_manager, args.max_rounds)
-    elif args.reddit_only:
-        reddit_result = await run_reddit_simulation(config, simulation_dir, reddit_logger, log_manager, args.max_rounds)
-    else:
-        # 并行运行（每个平台使用独立的日志记录器）
-        results = await asyncio.gather(
-            run_twitter_simulation(config, simulation_dir, twitter_logger, log_manager, args.max_rounds),
-            run_reddit_simulation(config, simulation_dir, reddit_logger, log_manager, args.max_rounds),
-        )
-        twitter_result, reddit_result = results
-    
-    total_elapsed = (datetime.now() - start_time).total_seconds()
-    log_manager.info("=" * 60)
-    log_manager.info(f"模拟循环完成! 总耗时: {total_elapsed:.1f}秒")
-    
-    # 是否进入等待命令模式
-    if wait_for_commands:
-        log_manager.info("")
+    platforms = ["twitter"] if args.twitter_only else ["reddit"] if args.reddit_only else ["twitter", "reddit"]
+    async with audit_session(simulation_dir, config, platforms, _shutdown_event) as audit:
+        start_time = datetime.now()
+
+        # 存储两个平台的模拟结果
+        twitter_result: Optional[PlatformSimulation] = None
+        reddit_result: Optional[PlatformSimulation] = None
+
+        if args.twitter_only:
+            twitter_result = await run_twitter_simulation(config, simulation_dir, twitter_logger, log_manager, args.max_rounds, audit=audit)
+        elif args.reddit_only:
+            reddit_result = await run_reddit_simulation(config, simulation_dir, reddit_logger, log_manager, args.max_rounds, audit=audit)
+        else:
+            # 并行运行（每个平台使用独立的日志记录器）
+            results = await asyncio.gather(
+                run_twitter_simulation(config, simulation_dir, twitter_logger, log_manager, args.max_rounds, audit=audit),
+                run_reddit_simulation(config, simulation_dir, reddit_logger, log_manager, args.max_rounds, audit=audit),
+            )
+            twitter_result, reddit_result = results
+
+        total_elapsed = (datetime.now() - start_time).total_seconds()
         log_manager.info("=" * 60)
-        log_manager.info("进入等待命令模式 - 环境保持运行")
-        log_manager.info("支持的命令: interview, batch_interview, close_env")
+        log_manager.info(f"模拟循环完成! 总耗时: {total_elapsed:.1f}秒")
+
+        # 是否进入等待命令模式
+        if wait_for_commands:
+            log_manager.info("")
+            log_manager.info("=" * 60)
+            log_manager.info("进入等待命令模式 - 环境保持运行")
+            log_manager.info("支持的命令: interview, batch_interview, close_env")
+            log_manager.info("=" * 60)
+
+            # 创建IPC处理器
+            ipc_handler = ParallelIPCHandler(
+                simulation_dir=simulation_dir,
+                twitter_env=twitter_result.env if twitter_result else None,
+                twitter_agent_graph=twitter_result.agent_graph if twitter_result else None,
+                reddit_env=reddit_result.env if reddit_result else None,
+                reddit_agent_graph=reddit_result.agent_graph if reddit_result else None
+            )
+            ipc_handler.update_status("alive")
+
+            # 等待命令循环（使用全局 _shutdown_event）
+            try:
+                while not _shutdown_event.is_set():
+                    should_continue = await ipc_handler.process_commands()
+                    if not should_continue:
+                        break
+                    # 使用 wait_for 替代 sleep，这样可以响应 shutdown_event
+                    try:
+                        await asyncio.wait_for(_shutdown_event.wait(), timeout=0.5)
+                        break  # 收到退出信号
+                    except asyncio.TimeoutError:
+                        pass  # 超时继续循环
+            except KeyboardInterrupt:
+                print("\n收到中断信号")
+            except asyncio.CancelledError:
+                print("\n任务被取消")
+            except Exception as e:
+                print(f"\n命令处理出错: {e}")
+
+            log_manager.info("\n关闭环境...")
+            ipc_handler.update_status("stopped")
+
+        # 关闭环境
+        if twitter_result and twitter_result.env:
+            await twitter_result.env.close()
+            log_manager.info("[Twitter] 环境已关闭")
+
+        if reddit_result and reddit_result.env:
+            await reddit_result.env.close()
+            log_manager.info("[Reddit] 环境已关闭")
+
         log_manager.info("=" * 60)
-        
-        # 创建IPC处理器
-        ipc_handler = ParallelIPCHandler(
-            simulation_dir=simulation_dir,
-            twitter_env=twitter_result.env if twitter_result else None,
-            twitter_agent_graph=twitter_result.agent_graph if twitter_result else None,
-            reddit_env=reddit_result.env if reddit_result else None,
-            reddit_agent_graph=reddit_result.agent_graph if reddit_result else None
-        )
-        ipc_handler.update_status("alive")
-        
-        # 等待命令循环（使用全局 _shutdown_event）
-        try:
-            while not _shutdown_event.is_set():
-                should_continue = await ipc_handler.process_commands()
-                if not should_continue:
-                    break
-                # 使用 wait_for 替代 sleep，这样可以响应 shutdown_event
-                try:
-                    await asyncio.wait_for(_shutdown_event.wait(), timeout=0.5)
-                    break  # 收到退出信号
-                except asyncio.TimeoutError:
-                    pass  # 超时继续循环
-        except KeyboardInterrupt:
-            print("\n收到中断信号")
-        except asyncio.CancelledError:
-            print("\n任务被取消")
-        except Exception as e:
-            print(f"\n命令处理出错: {e}")
-        
-        log_manager.info("\n关闭环境...")
-        ipc_handler.update_status("stopped")
-    
-    # 关闭环境
-    if twitter_result and twitter_result.env:
-        await twitter_result.env.close()
-        log_manager.info("[Twitter] 环境已关闭")
-    
-    if reddit_result and reddit_result.env:
-        await reddit_result.env.close()
-        log_manager.info("[Reddit] 环境已关闭")
-    
-    log_manager.info("=" * 60)
-    log_manager.info(f"全部完成!")
-    log_manager.info(f"日志文件:")
-    log_manager.info(f"  - {os.path.join(simulation_dir, 'simulation.log')}")
-    log_manager.info(f"  - {os.path.join(simulation_dir, 'twitter', 'actions.jsonl')}")
-    log_manager.info(f"  - {os.path.join(simulation_dir, 'reddit', 'actions.jsonl')}")
-    log_manager.info("=" * 60)
+        log_manager.info(f"全部完成!")
+        log_manager.info(f"日志文件:")
+        log_manager.info(f"  - {os.path.join(simulation_dir, 'simulation.log')}")
+        log_manager.info(f"  - {os.path.join(simulation_dir, 'twitter', 'actions.jsonl')}")
+        log_manager.info(f"  - {os.path.join(simulation_dir, 'reddit', 'actions.jsonl')}")
+        log_manager.info("=" * 60)
 
 
 def setup_signal_handlers(loop=None):

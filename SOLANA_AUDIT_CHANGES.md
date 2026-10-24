@@ -15,8 +15,6 @@ audit trail. It is updated with each implementation milestone.
 - Updated `.gitignore` to exclude project-local tools, caches, temporary files,
   secrets, validator data, and lint caches.
 
-## Design boundary
-
 ## 2. Solana publication and verification
 
 - Added a bounded async RPC publisher, real Ed25519 transaction signing, durable
@@ -27,6 +25,21 @@ audit trail. It is updated with each implementation milestone.
   `backend/uv.lock`; included the audit package in the backend wheel.
 - Added five publisher tests covering finality, ambiguous sends, restart recovery,
   cluster mismatch, blockhash expiry, signed transaction size, and retrieval.
+
+## 3. Agent capture and simulation barriers
+
+- Added supported CAMEL tool wrappers that request high-level summaries with
+  each selected action, validate and strip metadata, then record decisions and
+  actual outcomes without extra summarization requests.
+- Added interview capture that preserves ordinary answer/trace formatting.
+- Connected Twitter, Reddit, and parallel runners to one shared audit runtime.
+  Both platforms, including empty rounds, wait for finalized publication.
+- Added round manifests with participant lists, counts, and record digests;
+  capture errors and cancellation release blocked peers and preserve the outbox.
+- Corrected Twitter initial-event handling to preserve multiple configured posts
+  from the same agent. Invalid initial-agent references now fail audited runs.
+- Added four runtime tests for concurrency, empty rounds, missing summaries,
+  interview compatibility, shared publication, and stop responsiveness.
 
 ## Design boundary
 
@@ -43,3 +56,4 @@ are completed. A pending submission is never described as finalized.
   corrupt/missing multilingual Memo chunks.
 - Foundation + publisher: 11 tests pass. These use real signed transaction bytes
   with a simulated RPC; live network validation remains pending.
+- Foundation + publisher + runtime: 15 tests pass; runner sources compile.
