@@ -161,6 +161,52 @@ audit trail. It is updated with each implementation milestone.
 - Provider errors, including depleted credits, are surfaced without exporting
   raw provider exceptions or credentials.
 
+## 9. Merkle anchoring (default)
+
+- Added `mirofish_audit/merkle.py`: a binary Merkle tree over event ids with
+  separate leaf/node prefixes (RFC 6962 style) and odd nodes promoted, not duplicated.
+- `MIROFISH_AUDIT_ANCHOR=merkle` (default) anchors each batch as one small Memo,
+  `GOT1:<root>:<count>:<first_seq>:<last_seq>`, so a whole round needs one
+  transaction. `full` keeps the original compressed full-record memos.
+- `verify_event` checks Merkle batches by recomputing the root and the event's
+  proof, then matching the finalized, run-signed memo on chain. Added
+  `verify_record` for pasted (possibly edited) records.
+- `SOLANA_MAX_IN_FLIGHT` sets how many transactions are in flight at once.
+- Older audit databases get the new `mode` and `root` batch columns on open.
+
+## 10. Exposed reasoning and annotations
+
+- Agents' models can be asked to expose reasoning with `LLM_MODEL_CONFIG`
+  (a JSON object of extra request settings, passed to CAMEL as `model_config_dict`).
+- `capture.py` reads exposed reasoning (`reasoning_content`, `reasoning`, or
+  `<think>`/`<thought>` blocks) from each raw completion via CAMEL's
+  `_handle_batch_response`. The raw text is kept in a local `reasoning` table that
+  is never published; decision records carry `reasoning_sha256`,
+  `reasoning_source` and `reasoning_chars`.
+- `annotator.py`: an optional small model (`MIROFISH_ANNOTATOR_ENABLED=true`,
+  `ANNOTATOR_MODEL_NAME`, and an OpenAI-compatible endpoint) reads each round's
+  decisions, preferring exposed reasoning, and returns main points, a stance from
+  -1 to 1 and assumption ids, in one batched call per round. Each result is an
+  `annotation` event pointing at its decision, appended before the round
+  manifest, so it is anchored in the same round. Failures are recorded as
+  `annotation_error` events and do not stop the run.
+- The simulation config can carry `audit_question`, `audit_assumptions`
+  (`[{id, text}]`), `audit_data_snapshots` and `audit_forecasts`; they are
+  recorded right after `run_start`.
+
+## 11. Chain dashboard and English-only UI
+
+- `mirofish_audit/dashboard.py` and `flask_api.py` serve `/api/audit/...`:
+  simulations, runs, the chain of blocks, a block's records and Merkle tree, a
+  record with its proof and annotation, the thought graph, and `POST verify`.
+- Frontend route `/chain/:simulationId?` (`ChainView.vue`, `components/chain/`)
+  shows the blocks, the Merkle tree with proof paths, record details, on-chain
+  verification, a tamper test and a per-agent thought graph.
+- `scripts/seed_audit_demo.py` seeds a demo market-entry run (add `--publish`
+  to anchor it).
+- Backend prompts, logs and comments, the frontend UI and the README are English
+  only; the `zh` locale, Chinese README and QQ group image were removed.
+
 ## File inventory relative to the baseline
 
 | Changed original files | Change |
@@ -181,12 +227,19 @@ audit trail. It is updated with each implementation milestone.
 | `scripts/benchmark_audit.py` | Offline recording and batching measurements |
 | `backend/mirofish_audit/test_ui/*`, `scripts/start_test_app.sh` | Local testing UI and launcher |
 | `SOLANA_AUDIT.md`, `SOLANA_AUDIT_CHANGES.md` | Usage documentation and complete change inventory |
+| `backend/mirofish_audit/merkle.py`, `reasoning.py`, `annotator.py` | Merkle anchoring, exposed-reasoning capture, observer-model annotations |
+| `backend/mirofish_audit/dashboard.py`, `flask_api.py`, `scripts/seed_audit_demo.py` | Chain dashboard API and demo data |
+| `frontend/src/views/ChainView.vue`, `frontend/src/components/chain/*`, `frontend/src/api/audit.js` | Chain dashboard UI |
+| `backend/tests/test_audit_merkle_annotations.py` | Merkle, reasoning, annotation and verify-record tests |
 
 ## Design boundary
 
 The trail records explicit high-level decision summaries and observed outcomes.
-It does not extract private model reasoning. Sentiment classification remains outside this change. The new frontend is a
-small testing and inspection suite. Application-generated files stay in this
+It does not extract hidden model reasoning. Reasoning text that a provider
+deliberately exposes is kept locally and only its hash is recorded. The only
+sentiment-like output is the optional observer-model stance tag (section 10),
+stored as a separate annotation event. The frontend adds a small testing and
+inspection suite and the `/chain` dashboard. Application-generated files stay in this
 checkout. The separately requested reusable Codex skills use the user's global
 skills directory as an explicit exception; they are not app runtime dependencies.
 
@@ -194,6 +247,12 @@ skills directory as an explicit exception; they are not app runtime dependencies
 
 These are observed results; pending work is not described as successful.
 
+- Merge of the Merkle/annotation/dashboard/English branch (Windows, simulated RPC):
+  **143 passed, 4 skipped, 3 failed** across the audit, local Solana, model
+  configuration and testing-app suites. The 3 failures assert POSIX file
+  permissions (`chmod 0o600`) and fail identically on the unmerged branch on
+  Windows. All backend sources compile, the dashboard API checks pass and the
+  frontend builds.
 - Orchestration changes: **280 passed, 4 skipped**. An in-memory mutation removing
   the model-only/manual-member guard caused three regression cases to fail.
 - Live Gemini model discovery authenticated successfully. Generation attempts

@@ -7,8 +7,13 @@ import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import merkle
 from .codec import MAX_BATCH_BYTES, encode_batch
+from .reasoning import sha256_text
 from .records import canonical, digest, utc_now
+
+ANCHOR_MODES = ("merkle", "full")
+MAX_MERKLE_BATCH = 10_000
 
 
 class AuditStore:
@@ -49,6 +54,9 @@ class AuditStore:
                     last_valid_height INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'signed',
                     slot INTEGER, error TEXT, first_slot INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS transaction_run_state ON transactions(run_id,state);
+                CREATE TABLE IF NOT EXISTS reasoning (
+                    sha256 TEXT PRIMARY KEY, run_id TEXT NOT NULL, source TEXT,
+                    text TEXT NOT NULL, created_at TEXT NOT NULL);
                 CREATE TRIGGER IF NOT EXISTS immutable_events_update
                     BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'immutable event'); END;
                 CREATE TRIGGER IF NOT EXISTS immutable_events_delete
@@ -64,6 +72,14 @@ class AuditStore:
                     db.execute(
                         "ALTER TABLE transactions ADD COLUMN first_slot INTEGER NOT NULL DEFAULT 0"
                     )
+            # Older audit databases predate Merkle anchoring.
+            batch_columns = {row[1] for row in db.execute("PRAGMA table_info(batches)")}
+            if "mode" not in batch_columns:
+                db.execute(
+                    "ALTER TABLE batches ADD COLUMN mode TEXT NOT NULL DEFAULT 'full'"
+                )
+            if "root" not in batch_columns:
+                db.execute("ALTER TABLE batches ADD COLUMN root TEXT")
         # Keep the WAL open between short transactions. Otherwise closing the
         # last connection checkpoints the database after every agent event.
         # Each write still uses its own FULL-synchronous committed transaction.
@@ -106,6 +122,10 @@ class AuditStore:
                 ).fetchone()
             )
         return dict(row) if row else None
+
+    def runs(self) -> list[dict]:
+        with self.connect() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM runs ORDER BY rowid DESC")]
 
     def set_status(self, run_id: str, status: str, error: str | None = None):
         with self.connect() as db:
@@ -239,6 +259,7 @@ class AuditStore:
         agent_id=None,
         platform=None,
         round_num=None,
+        kind=None,
     ) -> list[dict]:
         sql = "SELECT payload FROM events WHERE run_id=? AND sequence>?"
         params = [run_id, cursor]
@@ -246,6 +267,7 @@ class AuditStore:
             ("agent_id", agent_id),
             ("platform", platform),
             ("round_num", round_num),
+            ("kind", kind),
         ):
             if value is not None:
                 sql += f" AND {column}=?"
@@ -272,27 +294,66 @@ class AuditStore:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
-    def prepare_batch(self, run_id: str) -> bool:
+    # Exposed model reasoning stays local; decision records carry only its hash.
+    def save_reasoning(self, run_id: str, text: str, source: str | None) -> str:
+        sha = sha256_text(text)
+        with self.connect() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO reasoning VALUES (?,?,?,?,?)",
+                (sha, run_id, source, text, utc_now()),
+            )
+        return sha
+
+    def reasoning(self, sha: str) -> dict | None:
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM reasoning WHERE sha256=?", (sha,)).fetchone()
+        return dict(row) if row else None
+
+    def prepare_batch(self, run_id: str, mode: str = "full") -> bool:
+        """Batch unpublished events. ``merkle``: one root memo; ``full``: every record."""
+        if mode not in ANCHOR_MODES:
+            raise ValueError(f"anchor mode must be one of {ANCHOR_MODES}")
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = db.execute(
                 """SELECT e.payload FROM events e LEFT JOIN event_batches b
                 ON e.event_id=b.event_id WHERE e.run_id=? AND b.event_id IS NULL
-                ORDER BY e.sequence LIMIT 100""",
-                (run_id,),
+                ORDER BY e.sequence LIMIT ?""",
+                (run_id, MAX_MERKLE_BATCH if mode == "merkle" else 100),
             ).fetchall()
             records, size = [], 0
             for row in rows:
-                if records and size + len(row[0].encode()) > MAX_BATCH_BYTES:
+                if (
+                    mode == "full"
+                    and records
+                    and size + len(row[0].encode()) > MAX_BATCH_BYTES
+                ):
                     break
                 records.append(json.loads(row[0]))
                 size += len(row[0].encode())
             if not records:
                 return False
-            identity, memos = encode_batch(records)
+            if mode == "merkle":
+                ids = [r["event_id"] for r in records]
+                identity = merkle.root(ids)
+                memos = [
+                    merkle.memo(
+                        identity, len(ids), records[0]["sequence"], records[-1]["sequence"]
+                    )
+                ]
+            else:
+                identity, memos = encode_batch(records)
             db.execute(
-                "INSERT INTO batches(batch_id,run_id,first_sequence,last_sequence) VALUES (?,?,?,?)",
-                (identity, run_id, records[0]["sequence"], records[-1]["sequence"]),
+                """INSERT INTO batches(batch_id,run_id,first_sequence,last_sequence,mode,root)
+                VALUES (?,?,?,?,?,?)""",
+                (
+                    identity,
+                    run_id,
+                    records[0]["sequence"],
+                    records[-1]["sequence"],
+                    mode,
+                    identity if mode == "merkle" else None,
+                ),
             )
             db.executemany(
                 "INSERT INTO event_batches VALUES (?,?)",
@@ -303,6 +364,56 @@ class AuditStore:
                 [(identity, i, memo) for i, memo in enumerate(memos)],
             )
         return True
+
+    def batch_of(self, event_id: str) -> dict | None:
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT b.* FROM event_batches eb JOIN batches b ON b.batch_id=eb.batch_id
+                WHERE eb.event_id=?""",
+                (event_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def batch_event_ids(self, batch_id: str) -> list[str]:
+        """The batch's event ids in sequence order: the Merkle tree's leaves."""
+        with self.connect() as db:
+            return [
+                r[0]
+                for r in db.execute(
+                    """SELECT e.event_id FROM event_batches eb JOIN events e
+                    ON e.event_id=eb.event_id WHERE eb.batch_id=? ORDER BY e.sequence""",
+                    (batch_id,),
+                )
+            ]
+
+    def batches(self, run_id: str) -> list[dict]:
+        """Every batch with its transactions, oldest first: the chain of blocks."""
+        with self.connect() as db:
+            batches = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT * FROM batches WHERE run_id=? ORDER BY first_sequence",
+                    (run_id,),
+                )
+            ]
+            for batch in batches:
+                batch["transactions"] = [
+                    dict(r)
+                    for r in db.execute(
+                        """SELECT DISTINCT t.signature,t.state,t.slot FROM parts p
+                        JOIN transactions t ON t.transaction_id=p.transaction_id
+                        WHERE p.batch_id=? ORDER BY t.transaction_id""",
+                        (batch["batch_id"],),
+                    )
+                ]
+                batch["parts"] = db.execute(
+                    "SELECT COUNT(*) FROM parts WHERE batch_id=?", (batch["batch_id"],)
+                ).fetchone()[0]
+                batch["record_count"] = db.execute(
+                    "SELECT COUNT(*) FROM event_batches WHERE batch_id=?",
+                    (batch["batch_id"],),
+                ).fetchone()[0]
+        return batches
 
     def status(self, run_id: str | None = None) -> dict:
         run = self.run(run_id)

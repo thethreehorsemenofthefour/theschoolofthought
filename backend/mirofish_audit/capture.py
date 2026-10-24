@@ -3,6 +3,7 @@
 import copy
 import json
 
+from .reasoning import extract_reasoning
 from .records import CaptureError, summary_fields, target_references
 
 SUMMARY_PROPERTIES = {
@@ -43,6 +44,21 @@ class AgentCapture:
         self.seen = 0
         self.errors = []
         self.interview = None
+        # Hash of the reasoning exposed with the latest model response, if any.
+        self.reasoning = None
+
+    def observe_response(self, completion):
+        """Keep exposed reasoning locally and remember its hash for this turn."""
+        try:
+            text, source = extract_reasoning(completion)
+            if not text:
+                self.reasoning = None
+                return
+            sha = self.runtime.store.save_reasoning(self.runtime.run_id, text, source)
+            self.reasoning = {"reasoning_sha256": sha, "reasoning_source": source,
+                              "reasoning_chars": len(text)}
+        except Exception:  # never let capture of optional text break an agent turn
+            self.reasoning = None
 
     def append(self, kind, **fields):
         try:
@@ -88,6 +104,7 @@ class AgentCapture:
             summary_source="system" if supplied else "model",
             source_references=target_references(self.platform, name, clean),
             **summary,
+            **({} if supplied or not self.reasoning else self.reasoning),
         )
         self.seen += 1
         try:
@@ -135,6 +152,16 @@ class AgentCapture:
             replacement = tool_factory(wrap(original, name), openai_tool_schema=schema)
             agent.add_tool(replacement)
 
+        # CAMEL passes every raw ChatCompletion through this method, so exposed
+        # reasoning (e.g. reasoning_content) can be read without touching the model.
+        handle = getattr(agent, "_handle_batch_response", None)
+        if handle is not None:
+            def handle_response(response, *args, **kwargs):
+                self.observe_response(response)
+                return handle(response, *args, **kwargs)
+
+            agent._handle_batch_response = handle_response
+
         manual = agent.perform_action_by_data
 
         async def perform_manual(func_name, *args, **kwargs):
@@ -158,6 +185,7 @@ class AgentCapture:
                 # conceal a different turn that returned no decision.
                 async with turn_lock:
                     before = self.seen
+                    self.reasoning = None
                     result = await original_turn()
                     if self.seen == before:
                         self.fail("Model turn returned without any recorded decision")
@@ -185,7 +213,8 @@ class AgentCapture:
                     )
                     raise CaptureError(self.errors[-1]) from exc
                 decision = self.append(
-                    "decision", action="INTERVIEW", summary_source="model", **summary
+                    "decision", action="INTERVIEW", summary_source="model", **summary,
+                    **(self.reasoning or {}),
                 )
                 self.interview["decision_id"] = decision["event_id"]
                 self.seen += 1

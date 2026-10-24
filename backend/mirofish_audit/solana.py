@@ -15,10 +15,11 @@ from solders.keypair import Keypair
 from solders.pubkey import Pubkey
 from solders.transaction import Transaction, VersionedTransaction
 
+from . import merkle
 from .codec import PREFIX, decode_batch
 from .lease import AuditLease
 from .records import digest
-from .store import AuditStore
+from .store import ANCHOR_MODES, AuditStore
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
@@ -31,18 +32,30 @@ class AuditConfig:
     expected_genesis_hash: str | None = None
     poll_seconds: float = 2.0
     max_in_flight: int = 4
+    # "merkle": one small root memo per batch (fast). "full": every record on chain.
+    anchor_mode: str = "merkle"
 
     @classmethod
     def from_env(cls):
         path = Path(os.environ.get("SOLANA_KEYPAIR_PATH", ".local/solana/payer.json"))
+        try:
+            in_flight = int(os.environ.get("SOLANA_MAX_IN_FLIGHT", cls.max_in_flight))
+        except ValueError as exc:
+            raise ValueError("SOLANA_MAX_IN_FLIGHT must be a whole number") from exc
         config = cls(
             rpc_url=os.environ.get("SOLANA_RPC_URL", cls.rpc_url),
             keypair_path=path if path.is_absolute() else PROJECT_ROOT / path,
             expected_genesis_hash=os.environ.get("SOLANA_EXPECTED_GENESIS_HASH")
             or None,
+            max_in_flight=in_flight,
+            anchor_mode=os.environ.get("MIROFISH_AUDIT_ANCHOR", cls.anchor_mode).lower(),
         )
         if urlparse(config.rpc_url).scheme not in ("http", "https"):
             raise ValueError("SOLANA_RPC_URL must be an HTTP(S) URL")
+        if config.anchor_mode not in ANCHOR_MODES:
+            raise ValueError("MIROFISH_AUDIT_ANCHOR must be merkle or full")
+        if config.max_in_flight < 1:
+            raise ValueError("SOLANA_MAX_IN_FLIGHT must be at least 1")
         if os.environ.get("SOLANA_COMMITMENT", "finalized") != "finalized":
             raise ValueError("Decision auditing requires SOLANA_COMMITMENT=finalized")
         return config
@@ -309,7 +322,9 @@ class MemoPublisher:
             await self._flush(stop)
 
     async def _flush(self, stop: asyncio.Event | None = None):
-        while self.store.prepare_batch(self.run_id):
+        while self.store.prepare_batch(
+            self.run_id, mode=self.client.config.anchor_mode
+        ):
             pass
         delay = self.client.config.poll_seconds
         self.store.set_status(self.run_id, "waiting_for_finality")
@@ -345,6 +360,86 @@ class MemoPublisher:
         self.store.set_status(self.run_id, "running")
 
 
+async def _signed_memos(client: SolanaClient, run: dict, signatures, prefix: str):
+    """Fetch finalized transactions and return their run-signed memos with ``prefix``.
+
+    Returns ``(memos, problem)``; ``problem`` is a status dict when something is wrong.
+    """
+    memos = []
+    if await client.rpc("getGenesisHash") != run["genesis_hash"]:
+        return None, {"status": "mismatch", "reason": "Wrong Solana cluster"}
+    for signature in signatures:
+        result = await client.rpc(
+            "getTransaction",
+            [
+                signature,
+                {
+                    "encoding": "base64",
+                    "commitment": "finalized",
+                    "maxSupportedTransactionVersion": 0,
+                },
+            ],
+        )
+        if result is None:
+            return None, {
+                "status": "unavailable",
+                "reason": "Finalized transaction history is unavailable",
+            }
+        tx = VersionedTransaction.from_bytes(base64.b64decode(result["transaction"][0]))
+        if (
+            result["meta"]["err"] is not None
+            or str(tx.signatures[0]) != signature
+            or not all(tx.verify_with_results())
+            or str(tx.message.account_keys[0]) != run["signer"]
+        ):
+            return None, {
+                "status": "mismatch",
+                "reason": "Transaction signature or outcome mismatch",
+            }
+        for instruction in tx.message.instructions:
+            if str(tx.message.account_keys[instruction.program_id_index]) == MEMO_PROGRAM:
+                memo = bytes(instruction.data).decode("ascii")
+                if memo.startswith(prefix):
+                    if 0 not in instruction.accounts:
+                        return None, {
+                            "status": "mismatch",
+                            "reason": "Memo is missing the run signer",
+                        }
+                    memos.append(memo)
+    return memos, None
+
+
+async def _verify_merkle(store, run, event_id, batch, parts, client) -> dict:
+    ids = store.batch_event_ids(batch["batch_id"])
+    steps = merkle.proof(ids, ids.index(event_id))
+    if merkle.root(ids) != batch["root"] or not merkle.verify(
+        event_id, steps, batch["root"]
+    ):
+        return {
+            "status": "mismatch",
+            "reason": "Local Merkle tree does not match the anchored root",
+        }
+    signatures = list(dict.fromkeys(p["signature"] for p in parts))
+    memos, problem = await _signed_memos(
+        client, run, signatures, f"{merkle.PREFIX}:{batch['root']}:"
+    )
+    if problem:
+        return problem
+    if not memos or merkle.parse_memo(memos[0])["count"] != len(ids):
+        return {"status": "mismatch", "reason": "No matching Merkle root on chain"}
+    return {
+        "status": "verified",
+        "event_id": event_id,
+        "commitment": "finalized",
+        "mode": "merkle",
+        "root": batch["root"],
+        "leaf_index": ids.index(event_id),
+        "leaf_count": len(ids),
+        "proof": steps,
+        "signatures": signatures,
+    }
+
+
 async def verify_event(
     store: AuditStore, run_id: str, event_id: str, client: SolanaClient
 ) -> dict:
@@ -355,6 +450,25 @@ async def verify_event(
     content.pop("event_id")
     if digest(content) != event_id:
         return {"status": "mismatch", "reason": "Local event hash does not match"}
+    batch_row = store.batch_of(event_id)
+    if batch_row and batch_row.get("mode") == "merkle":
+        with store.connect() as db:
+            parts = db.execute(
+                """SELECT p.part_num,t.signature,t.state FROM parts p
+                LEFT JOIN transactions t ON t.transaction_id=p.transaction_id
+                WHERE p.batch_id=? ORDER BY p.part_num""",
+                (batch_row["batch_id"],),
+            ).fetchall()
+        if not parts or any(p["state"] != "finalized" for p in parts):
+            return {"status": "pending"}
+        try:
+            return await _verify_merkle(
+                store, store.run(run_id), event_id, batch_row, parts, client
+            )
+        except RpcError as exc:
+            return {"status": "unavailable", "reason": str(exc)}
+        except (ValueError, KeyError, TypeError, IndexError):
+            return {"status": "mismatch", "reason": "Invalid transaction or Memo encoding"}
     with store.connect() as db:
         batch = db.execute(
             "SELECT batch_id FROM event_batches WHERE event_id=?", (event_id,)
@@ -434,5 +548,28 @@ async def verify_event(
         "status": "verified",
         "event_id": event_id,
         "commitment": "finalized",
+        "mode": "full",
         "signatures": list(dict.fromkeys(p["signature"] for p in parts)),
     }
+
+
+async def verify_record(store: AuditStore, run_id: str, record, client: SolanaClient) -> dict:
+    """Check a record someone pasted in, which may have been edited."""
+    if not isinstance(record, dict) or not isinstance(record.get("event_id"), str):
+        return {"status": "mismatch", "reason": "This is not an audit record"}
+    content = dict(record)
+    claimed = content.pop("event_id")
+    try:
+        recomputed = digest(content)
+    except (TypeError, ValueError):
+        return {"status": "mismatch", "reason": "The record is not valid canonical JSON"}
+    if recomputed != claimed:
+        return {
+            "status": "mismatch",
+            "reason": "The record was changed: its content no longer matches its event_id",
+            "claimed_event_id": claimed,
+            "recomputed_event_id": recomputed,
+        }
+    if store.event(run_id, claimed) is None:
+        return {"status": "mismatch", "reason": "No anchored record has this event_id"}
+    return await verify_event(store, run_id, claimed, client)
