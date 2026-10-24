@@ -238,6 +238,11 @@ class MemoPublisher:
                             (row["transaction_id"],),
                         )
                 continue
+            if status is not None:
+                # A processed/confirmed transaction is already on the ledger.
+                # Re-sending it triggers AlreadyProcessed preflight failures
+                # and needless retry backoff while we wait for finality.
+                continue
             if status is None:
                 if height is None:
                     height = await self.client.rpc(

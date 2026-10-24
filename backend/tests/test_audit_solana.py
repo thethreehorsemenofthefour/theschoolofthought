@@ -54,6 +54,7 @@ async def test_confirmed_does_not_release_and_restart_reuses_signed_transaction(
     await asyncio.sleep(0.01)
     assert not task.done()
     assert store.status(run)["pending_records"] == 1
+    assert chain.calls.count("sendTransaction") == 1
     stop.set()
     with pytest.raises(asyncio.CancelledError):
         await task
