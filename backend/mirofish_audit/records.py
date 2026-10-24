@@ -84,6 +84,8 @@ def graph_edges(record: dict):
         yield {"source": record["previous_id"], "target": event_id, "type": "precedes"}
     if record.get("decision_id"):
         yield {"source": record["decision_id"], "target": event_id, "type": "outcome"}
+    for parent_id in record.get("context_parent_ids", []):
+        yield {"source": parent_id, "target": event_id, "type": "context_input"}
     if record.get("agent_id") is not None:
         agent = f"agent:{record['run_id']}:{record['platform']}:{record['agent_id']}"
         yield {"source": agent, "target": event_id, "type": "authored"}
