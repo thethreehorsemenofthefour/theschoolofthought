@@ -10,8 +10,16 @@ if [[ ! -x "$task_python" ]]; then
 fi
 "$task_python" - <<'PY'
 import asyncio
+from pathlib import Path
+from mirofish_audit.local_model import ensure_local_model
+from mirofish_audit.testing_app import Settings
 from mirofish_audit.local_solana import ensure_local_solana
 
-asyncio.run(ensure_local_solana())
+async def setup():
+    await ensure_local_solana()
+    root = Path.cwd()
+    await ensure_local_model(Settings(root, root / '.local/test-app').read(), workspace=root)
+
+asyncio.run(setup())
 PY
 exec "$task_python" -m mirofish_audit.testing_app "$@"

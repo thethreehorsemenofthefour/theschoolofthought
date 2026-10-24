@@ -69,7 +69,7 @@ function renderSettings(settings) {
   $("swarm-model").value = settings.swarm_model || "";
   $("llm-base-url").value = settings.llm_base_url || "";
   $("llm-api-key").value = "";
-  $("key-status").textContent = settings.llm_api_key_set ? "Key saved." : "No saved key.";
+  $("key-status").textContent = settings.llm_api_key_set ? "Key saved." : settings.provider === "local" && settings.llm_base_url.replace(/\/$/, "") === "http://127.0.0.1:8081/v1" ? "No key required." : "No saved key.";
 }
 
 function renderJobs() {
@@ -414,7 +414,7 @@ async function refreshModels() {
 $("provider").addEventListener("change", () => {
   const provider = $("provider").value;
   if (provider === "gemini") $("llm-base-url").value = "https://generativelanguage.googleapis.com/v1beta/openai/";
-  else if (provider === "local") $("llm-base-url").value = "http://127.0.0.1:11434/v1";
+  else if (provider === "local") $("llm-base-url").value = "http://127.0.0.1:8081/v1";
   else $("llm-base-url").value = "";
   $("llm-api-key").value = "";
   $("orchestrator-model").value = "";

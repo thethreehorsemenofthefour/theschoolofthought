@@ -161,6 +161,21 @@ audit trail. It is updated with each implementation milestone.
 - Provider errors, including depleted credits, are surfaced without exporting
   raw provider exceptions or credentials.
 
+## 9. Quantized local inference
+
+- Added an optional managed Qwen2.5-1.5B-Instruct Q4_K_M model, using official
+  Apache-2.0 GGUF weights and the MIT-licensed llama.cpp CPU server. Downloaded
+  tools, weights, licenses, temporary files, and logs stay under `.local`.
+- Added a checksum-pinned asset installer, local-server launcher, and startup
+  helper. The app launcher and job worker start or reuse the managed server at
+  `http://127.0.0.1:8081/v1`; custom endpoints are left to their owner.
+- The managed server binds loopback, runs offline, disables context shifting and
+  internal reasoning, and provides four request slots with 16,384 context tokens
+  each. Both model roles can select the served `local-qwen-1.5b-q4` ID.
+- Local inference requires no API key. The previously supplied Gemini settings
+  are retained only in an ignored, owner-only local backup; active settings use
+  the local server. Weights and private settings are excluded from Git.
+
 ## File inventory relative to the baseline
 
 | Changed original files | Change |
@@ -179,6 +194,7 @@ audit trail. It is updated with each implementation milestone.
 | `backend/tests/conftest.py`, `backend/tests/audit_fixtures.py`, `backend/tests/test_audit_*.py`, `backend/tests/test_testing_*.py` | Shared fixtures, audit/app/engine regressions, and opt-in native integration checks |
 | `scripts/project_env.sh`, `scripts/install_local_solana.py`, `scripts/start_local_solana.sh` | Project-local tools, persistent validator, and cache setup |
 | `scripts/benchmark_audit.py` | Offline recording and batching measurements |
+| `scripts/install_local_model.py`, `scripts/start_local_model.sh` | Pinned quantized CPU model installation and managed local inference |
 | `backend/mirofish_audit/test_ui/*`, `scripts/start_test_app.sh` | Local testing UI and launcher |
 | `SOLANA_AUDIT.md`, `SOLANA_AUDIT_CHANGES.md` | Usage documentation and complete change inventory |
 
@@ -194,6 +210,10 @@ skills directory as an explicit exception; they are not app runtime dependencies
 
 These are observed results; pending work is not described as successful.
 
+- Managed local-model setup and app integration: **290 passed, 4 skipped**.
+  Ten focused startup tests cover reuse, missing assets, checksum failures,
+  foreign services, cancellation, and offline process arguments. Live inference
+  awaits completion and checksum verification of the model download.
 - Orchestration changes: **280 passed, 4 skipped**. An in-memory mutation removing
   the model-only/manual-member guard caused three regression cases to fail.
 - Live Gemini model discovery authenticated successfully. Generation attempts

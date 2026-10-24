@@ -234,12 +234,15 @@ def test_jobs_prepare_solana_resolve_models_can_stop_and_store_no_credentials(
         return_value=AuditConfig(keypair_path=tmp_path / ".local/solana/payer.json")
     )
     monkeypatch.setattr("mirofish_audit.local_solana.ensure_local_solana", setup)
+    model_setup = AsyncMock()
+    monkeypatch.setattr("mirofish_audit.local_model.ensure_local_model", model_setup)
     app = create_app(workspace=tmp_path, engine=engine)
     client = app.test_client()
     client.post(
         "/api/settings",
         json={
-            "llm_api_key": "fixture-key",
+            "provider": "local",
+            "llm_base_url": "http://127.0.0.1:8081/v1",
             "orchestrator_model": "planner",
             "swarm_model": "worker",
         },
@@ -258,6 +261,7 @@ def test_jobs_prepare_solana_resolve_models_can_stop_and_store_no_credentials(
     assert "llm_api_key" not in job_file.read_text()
     assert "fixture-key" not in job_file.read_text()
     assert setup.await_count == 1
+    assert model_setup.await_count == 1
 
 
 @pytest.mark.parametrize(
