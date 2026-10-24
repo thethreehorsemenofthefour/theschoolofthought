@@ -14,12 +14,32 @@ for (const path in localeFiles) {
   }
 }
 
-const savedLocale = localStorage.getItem('locale') || 'zh'
+const DEFAULT_LOCALE = 'en'
+
+// Use the saved preference only if that locale still exists (e.g. an old
+// saved 'zh' falls back to English instead of rendering raw keys).
+let savedLocale = null
+try {
+  savedLocale = localStorage.getItem('locale')
+} catch (e) {
+  savedLocale = null
+}
+const initialLocale = savedLocale && messages[savedLocale] ? savedLocale : DEFAULT_LOCALE
+if (savedLocale && savedLocale !== initialLocale) {
+  try {
+    localStorage.setItem('locale', initialLocale)
+  } catch (e) {
+    // ignore storage errors
+  }
+}
+if (typeof document !== 'undefined') {
+  document.documentElement.lang = initialLocale
+}
 
 const i18n = createI18n({
   legacy: false,
-  locale: savedLocale,
-  fallbackLocale: 'zh',
+  locale: initialLocale,
+  fallbackLocale: DEFAULT_LOCALE,
   messages
 })
 

@@ -41,11 +41,56 @@ audit trail. It is updated with each implementation milestone.
 - Added four runtime tests for concurrency, empty rounds, missing summaries,
   interview compatibility, shared publication, and stop responsiveness.
 
+## 4. Merkle anchoring (default)
+
+- Added `mirofish_audit/merkle.py`: a binary Merkle tree over event ids with
+  separate leaf/node prefixes (RFC 6962 style) and odd nodes promoted, not duplicated.
+- `MIROFISH_AUDIT_ANCHOR=merkle` (default) anchors each batch as one small Memo,
+  `GOT1:<root>:<count>:<first_seq>:<last_seq>`, so a whole round needs one
+  transaction. `full` keeps the original compressed full-record memos.
+- `verify_event` checks Merkle batches by recomputing the root and the event's
+  proof, then matching the finalized, run-signed memo on chain. Added
+  `verify_record` for pasted (possibly edited) records.
+- `SOLANA_MAX_IN_FLIGHT` sets how many transactions are in flight at once.
+- Older audit databases get the new `mode` and `root` batch columns on open.
+
+## 5. Exposed reasoning and annotations
+
+- Agents' models can be asked to expose reasoning with `LLM_MODEL_CONFIG`
+  (a JSON object of extra request settings, passed to CAMEL as `model_config_dict`).
+- `capture.py` reads exposed reasoning (`reasoning_content`, `reasoning`, or
+  `<think>`/`<thought>` blocks) from each raw completion via CAMEL's
+  `_handle_batch_response`. The raw text is kept in a local `reasoning` table that
+  is never published; decision records carry `reasoning_sha256`,
+  `reasoning_source` and `reasoning_chars`.
+- `annotator.py`: an optional small model (`MIROFISH_ANNOTATOR_ENABLED=true`,
+  `ANNOTATOR_MODEL_NAME`, and an OpenAI-compatible endpoint) reads each round's
+  decisions, preferring exposed reasoning, and returns main points, a stance from
+  -1 to 1 and assumption ids, in one batched call per round. Each result is an
+  `annotation` event pointing at its decision, appended before the round
+  manifest, so it is anchored in the same round. Failures are recorded as
+  `annotation_error` events and do not stop the run.
+- The simulation config can carry `audit_question`, `audit_assumptions`
+  (`[{id, text}]`), `audit_data_snapshots` and `audit_forecasts`; they are
+  recorded right after `run_start`.
+
+## 6. Chain dashboard
+
+- `mirofish_audit/dashboard.py` and `flask_api.py` serve `/api/audit/...`:
+  simulations, runs, the chain of blocks, a block's records and Merkle tree, a
+  record with its proof and annotation, the thought graph, and `POST verify`.
+- Frontend route `/chain/:simulationId?` (`ChainView.vue`, `components/chain/`)
+  shows the blocks, the Merkle tree with proof paths, record details, on-chain
+  verification, a tamper test and a per-agent thought graph.
+- `scripts/seed_audit_demo.py` seeds a demo market-entry run (add `--publish`
+  to anchor it on devnet).
+
 ## Design boundary
 
 The trail records explicit high-level decision summaries and observed outcomes.
-It does not extract private model reasoning. Sentiment classification and a new
-frontend are outside this change. All generated files stay in this checkout.
+Reasoning text that a provider deliberately exposes is kept locally and only its
+hash is recorded; hidden model reasoning is never extracted. All generated files
+stay in this checkout.
 
 ## Validation
 
@@ -57,3 +102,5 @@ are completed. A pending submission is never described as finalized.
 - Foundation + publisher: 11 tests pass. These use real signed transaction bytes
   with a simulated RPC; live network validation remains pending.
 - Foundation + publisher + runtime: 15 tests pass; runner sources compile.
+- Merkle anchoring, reasoning capture, annotations: 38 audit tests pass (simulated
+  RPC). Live devnet validation is still pending.

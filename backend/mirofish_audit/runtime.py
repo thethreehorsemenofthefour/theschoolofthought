@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from .annotator import create_annotator
 from .capture import AgentCapture
 from .records import CaptureError
 from .solana import AuditConfig, MemoPublisher, SolanaClient, enabled
@@ -27,6 +28,9 @@ class AuditRuntime:
         self.publication_lock = asyncio.Lock()
         self.command_lock = asyncio.Lock()
         self.failure = None
+        self.annotator = None
+        self.assumptions = []
+        self.question = None
 
     @classmethod
     async def create(cls, simulation_dir, config, platforms, stop=None):
@@ -65,10 +69,93 @@ class AuditRuntime:
                     for key, value in profiles.items()
                 ],
             )
+            runtime.record_inputs(config)
+            runtime.annotator = create_annotator()
             return runtime
         except BaseException:
             await client.close()
             raise
+
+    def record_inputs(self, config):
+        """Record the market question, assumptions, data snapshots and forecasts.
+
+        They are appended right after run_start, so they are anchored with the
+        first batch, before any agent acts.
+        """
+        question = config.get("audit_question")
+        if question is not None:
+            if not isinstance(question, str) or not question.strip():
+                raise ValueError("audit_question must be non-empty text")
+            self.question = question.strip()
+            self.store.append(self.run_id, "question", text=self.question)
+        seen = set()
+        for item in config.get("audit_assumptions") or []:
+            if (not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip()
+                    or not isinstance(item.get("text"), str) or not item["text"].strip()):
+                raise ValueError("Each audit assumption needs an id and text")
+            if item["id"] in seen:
+                raise ValueError(f"Duplicate audit assumption id: {item['id']}")
+            seen.add(item["id"])
+            self.assumptions.append({"id": item["id"], "text": item["text"]})
+            self.store.append(self.run_id, "assumption", assumption_id=item["id"], text=item["text"])
+        for kind, key in (("data_snapshot", "audit_data_snapshots"), ("forecast", "audit_forecasts")):
+            for item in config.get(key) or []:
+                if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                    raise ValueError(f"Each entry in {key} needs an id")
+                self.store.append(self.run_id, kind, item=item)
+
+    def _annotation_input(self, decision):
+        reasoning = None
+        if decision.get("reasoning_sha256"):
+            row = self.store.reasoning(decision["reasoning_sha256"])
+            if row:
+                reasoning = row["text"][: self.annotator.config.max_reasoning_chars]
+        args = decision.get("action_args") or {}
+        content = next((args[k] for k in ("content", "quote_content") if isinstance(args.get(k), str)), None)
+        profile = self.profiles.get(decision.get("agent_id"), {})
+        return {
+            "decision_id": decision["event_id"],
+            "agent": profile.get("entity_name") or f"agent {decision.get('agent_id')}",
+            "action": decision.get("action"),
+            "content": content[:600] if content else None,
+            "decision_summary": decision.get("decision_summary"),
+            "selection_reasons": decision.get("selection_reasons"),
+            "salient_observations": decision.get("salient_observations"),
+            "exposed_reasoning": reasoning,
+        }
+
+    async def annotate(self, platform, number):
+        """Tag this round's model decisions; failures are recorded, not fatal."""
+        if self.annotator is None:
+            return
+        decisions = [d for d in self.store.events(self.run_id, platform=platform, round_num=number,
+                                                  kind="decision", limit=1_000_000)
+                     if d.get("summary_source") == "model"]
+        size = self.annotator.config.batch_size
+        for start in range(0, len(decisions), size):
+            chunk = decisions[start:start + size]
+            try:
+                results = await self.annotator.annotate(
+                    [self._annotation_input(d) for d in chunk], self.assumptions, self.question)
+            except Exception as exc:
+                self.store.append(self.run_id, "annotation_error", platform=platform, round_num=number,
+                                  decision_ids=[d["event_id"] for d in chunk], reason=str(exc)[:300])
+                continue
+            for decision, result in zip(chunk, results, strict=True):
+                self.store.append(
+                    self.run_id, "annotation", platform=platform, round_num=number,
+                    decision_id=decision["event_id"], subject_agent_id=decision.get("agent_id"),
+                    annotator_model=self.annotator.config.model,
+                    basis="exposed_reasoning" if decision.get("reasoning_sha256") else "stated_summary",
+                    reasoning_sha256=decision.get("reasoning_sha256"),
+                    main_points=result["main_points"], stance=result["stance"],
+                    assumptions=result["assumptions"])
+
+    async def close(self):
+        if self.annotator is not None:
+            await self.annotator.close()
+        if self.client is not None:
+            await self.client.close()
 
     def bind(self, env, platform, *, tool_factory=None):
         for agent_id, agent in env.agent_graph.get_agents():
@@ -92,6 +179,7 @@ class AuditRuntime:
                 self.begin_round(platform, number)
                 try:
                     result = await self._execute(platform, actions, original_step)
+                    await self.annotate(platform, number)
                     self.store.append(
                         self.run_id,
                         "command_manifest",
@@ -158,6 +246,7 @@ class AuditRuntime:
             raise CaptureError(self.failure)
         if self.rounds.get(platform) != number:
             raise RuntimeError("Audit round boundary does not match its producer")
+        await self.annotate(platform, number)
         with self.store.connect() as db:
             ids = [
                 r[0]
@@ -243,7 +332,7 @@ class AuditRuntime:
                 await self.publisher.flush(self.stop)
             self.store.set_status(self.run_id, "completed")
         finally:
-            await self.client.close()
+            await self.close()
 
 
 async def create_runtime(simulation_dir, config, platforms, stop=None):
@@ -258,7 +347,7 @@ async def audit_session(simulation_dir, config, platforms, stop=None):
     except BaseException as exc:
         if runtime:
             await runtime.abort(exc)
-            await runtime.client.close()
+            await runtime.close()
         raise
     else:
         if runtime:
