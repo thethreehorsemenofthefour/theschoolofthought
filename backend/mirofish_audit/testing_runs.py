@@ -26,6 +26,11 @@ EXPLANATION_EXAMPLE = {
     "selection_reasons": ["A stated reason for that choice"],
     "salient_observations": [],
 }
+RESPONSE_EXAMPLE_MARKER = (
+    "\nUse exactly these envelope field names and list/object types; output and "
+    "member context may have any JSON type. Replace the example values "
+    "with your actual task-specific response; do not copy the placeholders:\n"
+)
 ORCHESTRATOR_PERSONA = (
     "Create the smallest useful team and number of steps for the input, then combine "
     "the members' results into a final output."
@@ -124,12 +129,21 @@ def _messages(system, data, example):
         {
             "role": "system",
             "content": system
-            + "\nUse exactly these envelope field names and list/object types; output and "
-            "member context may have any JSON type. Replace the example values "
-            "with your actual task-specific response; do not copy the placeholders:\n"
+            + RESPONSE_EXAMPLE_MARKER
             + json.dumps(example, ensure_ascii=False),
         },
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+    ]
+
+
+def _request_messages(messages, response_format):
+    if response_format["type"] != "json_schema":
+        return messages
+    # Only the controlled system message owns the example suffix.
+    system = messages[0]
+    return [
+        {**system, "content": system["content"].partition(RESPONSE_EXAMPLE_MARKER)[0]},
+        *messages[1:],
     ]
 
 
@@ -400,10 +414,11 @@ async def run_test(
     async def request(model, messages, *, planning=False):
         nonlocal model_calls
         model_calls += 1
+        response_format = _response_format(settings, planning=planning)
         response = await model_client.chat.completions.create(
             model=model,
-            messages=messages,
-            response_format=_response_format(settings, planning=planning),
+            messages=_request_messages(messages, response_format),
+            response_format=response_format,
         )
         return response.choices[0].message.content
 

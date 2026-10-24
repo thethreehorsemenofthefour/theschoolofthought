@@ -185,6 +185,10 @@ audit trail. It is updated with each implementation milestone.
   JSON type for output and member context. Actual wire tests demonstrated that
   the pinned server needs the nested `json_schema.schema` wrapper; a constant
   test proves enforcement. Other providers retain JSON-object compatibility.
+- Omit example values from managed schema-constrained system prompts to reduce
+  placeholder copying by the small model. User input and member context remain
+  complete, including literal text that matches those examples; regression tests
+  cover both managed and external providers without extra generation calls.
 
 ## 10. MiroFish inspection workspace
 
@@ -250,12 +254,12 @@ skills directory as an explicit exception; they are not app runtime dependencies
 
 These are observed results; pending work is not described as successful.
 
-- Final standard suite: **309 passed, 4 skipped**. Browser layout checks at
+- Final standard suite: **314 passed, 4 skipped**. Browser layout checks at
   320, 768, 1024, and 1440 CSS pixels found no document overflow; the viewport was
   reset and the two-pane layout was inspected at the user's actual browser size.
 - Real local Q4 run: the orchestrator generated one arithmetic specialist and
   one step, then synthesized `4`. Exactly three model calls produced nine
-  finalized records in eight self-hosted Solana transactions. All three decision
+  finalized records in nine self-hosted Solana transactions. All three decision
   records were independently reconstructed and verified through the app API.
 - Later inspection found the test-validator's default cleanup had removed older
   blocks, so those development runs can report unavailable on-chain history.

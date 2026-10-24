@@ -605,3 +605,54 @@ async def test_capture_error_retains_static_validator_detail(engine):
     assert record["validation_error"] == "decision_summary must be nonempty text"
     store.close()
     await client.http.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [True, False])
+async def test_native_wire_omits_only_system_example_values_preserving_context(
+    engine, managed
+):
+    _chain, client, directory, model = engine
+    marker = "\nUse exactly these envelope field names and list/object types; output and member context may have any JSON type. Replace the example values with your actual task-specific response; do not copy the placeholders:\n"
+    original_context = {
+        "task": "Compute 2 + 2",
+        "literal_text": marker + "A stated reason for that choice",
+    }
+    member_context = {"also_literal": marker + "A stated reason for that choice"}
+    model.plan.update(
+        members=[
+            {
+                "name": "Arithmetic",
+                "persona": "Compute accurately",
+                "context": member_context,
+            }
+        ],
+        rounds=1,
+    )
+    settings = {
+        **SETTINGS,
+        "llm_base_url": "http://127.0.0.1:8081/v1"
+        if managed
+        else "http://127.0.0.1:11434/v1",
+    }
+    result = await testing_runs.run_test(
+        directory,
+        options(context=original_context),
+        settings,
+        lambda _: None,
+        threading.Event(),
+    )
+    assert result["model_calls"] == len(model.requests) == 3
+    for request in model.requests:
+        system = request["messages"][0]["content"]
+        assert ("A stated reason for that choice" in system) is (not managed)
+        supplied = json.loads(request["messages"][-1]["content"])
+        actual_context = (
+            supplied["context"]
+            if supplied["task"] == "SPAWN_SWARM"
+            else supplied["input_context"]["context"]
+        )
+        assert actual_context == original_context
+        if supplied["task"] == "MEMBER_DECISION":
+            assert supplied["input_context"]["member_context"] == member_context
+    await client.http.aclose()
