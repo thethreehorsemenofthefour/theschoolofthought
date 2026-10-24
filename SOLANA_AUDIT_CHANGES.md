@@ -90,8 +90,50 @@ audit trail. It is updated with each implementation milestone.
   publisher crash, allowing recovery to settle the batch without resubmission.
 - Revalidate cluster identity after outages and before new signing. Enrich
   referenced-agent graph stubs when their entity identity becomes available.
+- Wait for finality without rebroadcasting transactions already processed or
+  confirmed, avoiding unnecessary `AlreadyProcessed` errors and retry delays.
 - Added seven edge-case regressions and moved the shared signed-RPC test fixture
   into `backend/tests/audit_fixtures.py`.
+
+## 6. Functional testing app and provider setup
+
+- Added a standalone local Flask testing app, a buildless member/decision viewer,
+  and a repository-local launch script. No frontend package installation, CDN,
+  hosted database, Zep Cloud account, or paid RPC is required for this suite.
+- Added user-controlled Gemini, OpenAI-compatible, and local-model configuration.
+  Saved API keys are protected locally and represented by presence flags in read
+  responses; model calls require an explicit run and remote-model opt-in.
+- Added synthetic demo and model-backed, task-agnostic swarm runs, live job
+  progress/stop controls, per-member instructions/context and identity details,
+  and chronological decision navigation with linked outcomes, raw JSON, receipts,
+  and verification.
+- Added a clickable decision-sequence view and complete relationship-graph export, while preserving
+  the existing audit APIs, self-hosted publication rules, and CLI recovery tools.
+- Removed test-harness social-platform choices, fixed action allowlists, and the
+  arbitrary eight-member/ten-step caps. Runs accept original text/JSON context,
+  per-member context/instructions, a positive step count, and arbitrary outputs.
+- Record each member's actual `input_context` and arbitrary `output`, with explicit
+  `context_parent_ids` and `context_input` graph edges for prior outputs made
+  available to it. Save successive
+  run outputs in `outputs.json` instead of a social-state file.
+- Read historical run context, mode, and member declarations from immutable
+  audit records; use current configuration only for missing legacy fields.
+- Replaced `SOLANA_AUDIT.md` with a functional guide describing setup, all available
+  information, interfaces, outputs, local files, and verification meanings.
+
+## 7. Account-wide development skills
+
+- Installed the requested 32 skills into `/home/avary/.codex/skills`: six from
+  `DietrichGebert/ponytail` at `09c434ab73ca43761c5d8b0c5d341926c2fba710`,
+  25 from `addyosmani/agent-skills` at
+  `aeac41d4d005999432bb7312f7ff06383a91d59d`, and one from
+  `Leonxlnx/taste-skill` at `6010f91a9935f1c167dfc500fb1a475681892e6b`.
+- Preserved upstream licenses and shared references, adjusted installed reference
+  paths, and removed redundant project-local skill copies. Installation evidence
+  is saved locally in `.local/skill-installation.json`.
+- Applied Ponytail's minimal implementation guidance, relevant frontend and
+  review skills, and Taste's app-screen guidance to the testing suite. These
+  skills are development tools, not application dependencies.
 
 ## File inventory relative to the baseline
 
@@ -106,26 +148,39 @@ audit trail. It is updated with each implementation milestone.
 
 | Added files | Purpose |
 | --- | --- |
-| `backend/mirofish_audit/*.py` | Canonical records, durable store, capture, leases, runtime barriers, codec, RPC publication, reads, and CLI |
+| `backend/mirofish_audit/*.py` | Canonical records, durable store, capture, leases, runtime barriers, codec, RPC publication, reads, CLI, testing server, and controlled test engine |
 | `backend/app/api/audit.py` | Read and verification routes |
-| `backend/tests/conftest.py`, `backend/tests/audit_fixtures.py`, `backend/tests/test_audit_*.py` | Shared fixtures, unit regressions, and opt-in native integration checks |
+| `backend/tests/conftest.py`, `backend/tests/audit_fixtures.py`, `backend/tests/test_audit_*.py`, `backend/tests/test_testing_*.py` | Shared fixtures, audit/app/engine regressions, and opt-in native integration checks |
 | `scripts/project_env.sh`, `scripts/install_local_solana.py`, `scripts/start_local_solana.sh` | Project-local tools, persistent validator, and cache setup |
 | `scripts/benchmark_audit.py` | Offline recording and batching measurements |
+| `backend/mirofish_audit/test_ui/*`, `scripts/start_test_app.sh` | Local testing UI and launcher |
 | `SOLANA_AUDIT.md`, `SOLANA_AUDIT_CHANGES.md` | Usage documentation and complete change inventory |
 
 ## Design boundary
 
 The trail records explicit high-level decision summaries and observed outcomes.
-It does not extract private model reasoning. Sentiment classification and a new
-frontend are outside this change. All generated files stay in this checkout.
+It does not extract private model reasoning. Sentiment classification remains outside this change. The new frontend is a
+small testing and inspection suite. Application-generated files stay in this
+checkout. The separately requested reusable Codex skills use the user's global
+skills directory as an explicit exception; they are not app runtime dependencies.
 
 ## Validation
 
 These are observed results; pending work is not described as successful.
 
-- Locked backend dependency environment: the final standard suite passed
-  **189 tests** across `backend/tests` and `tests`; the four opt-in native cases
+- Complete standard suite after the testing-app addition: **235 passed, 4 skipped**.
+  The skipped native cases have separate self-hosted validation below.
+- Generic browser demo: three members over three steps produced nine decisions
+  and 23 finalized records in 14 transactions on the local validator. Member
+  details, decision stepping, graph selection by click and keyboard, and independent
+  Solana verification passed browser checks. No AI requests were made;
+  hosted-model execution needs the user's key.
+- Core audit validation before the testing-app addition passed **189 tests**
+  across `backend/tests` and `tests`; the four opt-in native cases
   were skipped in that run and are checked separately against local Solana.
+- Generic test engine: 21 focused tests passed, including arbitrary JSON outputs,
+  original/member context preservation, prior-output links, unrestricted member
+  and step counts, model-call counts, validation failures, and interruption.
 - Publisher and recovery checks: 11 focused tests passed using real signed
   transaction bytes with a simulated RPC.
 - Live self-hosted Solana: seven records finalized in three transactions and

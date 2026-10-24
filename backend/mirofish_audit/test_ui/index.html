@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Swarm Audit Test Suite</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Swarm Audit Test Suite</h1>
+  </header>
+  <p id="notice" role="status" aria-live="polite" hidden></p>
+  <details id="settings-panel">
+    <summary>Settings</summary>
+    <form id="settings-form">
+      <div class="form-grid">
+        <label>Provider
+          <select id="provider" name="provider">
+            <option value="gemini">Gemini</option>
+            <option value="openai-compatible">OpenAI-compatible</option>
+            <option value="local">Local model</option>
+          </select>
+        </label>
+        <label>Model<input id="llm-model" name="llm_model" autocomplete="off"></label>
+        <label>Base URL<input id="llm-base-url" name="llm_base_url" type="url" required></label>
+        <label>API key<input id="llm-api-key" name="llm_api_key" type="password" autocomplete="new-password" placeholder="Blank keeps the saved key"></label>
+      </div>
+      <p id="key-status" class="muted"></p>
+      <label class="check"><input id="allow-remote" name="allow_remote_llm" type="checkbox"> Allow remote model calls</label>
+      <div class="form-grid">
+        <label>Solana RPC<input id="solana-rpc-url" name="solana_rpc_url" type="url" required></label>
+        <label>Signer keypair<input id="solana-keypair-path" name="solana_keypair_path" required></label>
+      </div>
+      <div class="actions">
+        <button type="submit">Save</button>
+        <button id="check-solana" type="button">Check Solana</button>
+      </div>
+      <pre id="solana-status" aria-live="polite" hidden></pre>
+    </form>
+  </details>
+  <details open>
+    <summary>New run</summary>
+    <form id="run-form">
+      <div class="form-grid">
+        <label>Mode<select id="run-mode"><option value="demo">Demo</option><option value="model">Model</option></select></label>
+        <label>Steps<input id="run-rounds" type="number" min="1" step="1" value="3" required></label>
+      </div>
+      <label>Context<textarea id="run-context-input" rows="3">{"task": "Compare the available approaches", "constraints": []}</textarea></label>
+      <fieldset>
+        <legend>Members</legend>
+        <div id="member-editor"></div>
+        <button id="add-member" type="button">Add member</button>
+      </fieldset>
+      <div class="actions"><button id="start-run" type="submit">Start</button><span id="model-usage-estimate" class="muted"></span></div>
+    </form>
+  </details>
+  <section aria-labelledby="jobs-heading">
+    <h2 id="jobs-heading">Jobs</h2>
+    <div id="jobs"><p class="muted">No jobs yet.</p></div>
+  </section>
+  <section aria-labelledby="results-heading">
+    <div class="heading-row"><h2 id="results-heading">Results</h2><button id="refresh-runs" type="button">Refresh</button></div>
+    <label>Run<select id="run-select"><option value="">Choose a run</option></select></label>
+    <div id="run-overview" hidden>
+      <p id="run-description"></p>
+      <pre id="run-context-display"></pre>
+      <details><summary>Run details</summary><dl id="run-metadata" class="metadata"></dl></details>
+      <p><a id="download-graph" href="#">Export graph JSON</a></p>
+      <div class="workspace">
+        <aside aria-labelledby="members-heading">
+          <h3 id="members-heading">Members</h3>
+          <label>Member<select id="member-select"></select></label>
+          <dl id="member-details" class="metadata vertical"></dl>
+          <details><summary>Member metadata</summary><pre id="member-json"></pre></details>
+        </aside>
+        <article aria-labelledby="decision-heading">
+          <h3 id="decision-heading">Decisions</h3>
+          <div class="step-controls">
+            <button id="first-decision" type="button" title="First decision">First</button>
+            <button id="previous-decision" type="button" title="Previous decision (left arrow)">Previous</button>
+            <span id="step-position" aria-live="polite">No decisions</span>
+            <button id="next-decision" type="button" title="Next decision (right arrow)">Next</button>
+            <button id="last-decision" type="button" title="Last decision">Last</button>
+          </div>
+          <p id="decision-empty" class="muted">Choose a member.</p>
+          <div id="decision-content" hidden>
+            <h4 id="decision-title"></h4>
+            <dl id="decision-metadata" class="metadata"></dl>
+            <h4>Output</h4><pre id="decision-output" tabindex="0" aria-label="Member output"></pre>
+            <h4>Input context</h4><pre id="decision-input-context" tabindex="0" aria-label="Decision input context"></pre>
+            <div class="secondary-info">
+              <div><h4>Summary</h4><p id="decision-summary"></p></div>
+              <div><h4>Reasons</h4><ul id="selection-reasons"></ul></div>
+              <div><h4>Observations</h4><ul id="salient-observations"></ul></div>
+            </div>
+            <details><summary>Arguments</summary><pre id="action-arguments"></pre></details>
+            <details><summary>Outcomes</summary><div id="decision-outcomes"></div></details>
+            <details><summary>Receipts</summary><div id="decision-receipts"></div></details>
+            <button id="verify-decision" type="button">Verify on Solana</button>
+            <pre id="verification-result" aria-live="polite" hidden></pre>
+            <details><summary>Raw JSON</summary><pre id="raw-decision"></pre></details>
+          </div>
+          <button id="load-more" type="button" hidden>Load more</button>
+        </article>
+      </div>
+      <section aria-labelledby="graph-heading">
+        <div class="heading-row"><h3 id="graph-heading">Decision sequence</h3><button id="refresh-graph" type="button">Refresh</button></div>
+        <p id="graph-description"></p>
+        <div id="graph-container" class="graph-scroll"></div>
+      </section>
+    </div>
+    <p id="runs-empty" class="muted">No runs yet.</p>
+  </section>
+</body>
+</html>
