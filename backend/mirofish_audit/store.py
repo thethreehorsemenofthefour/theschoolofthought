@@ -1,0 +1,163 @@
+"""SQLite outbox shared by the producer, publication worker, and read APIs."""
+
+import json
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+from .codec import MAX_BATCH_BYTES, encode_batch
+from .records import canonical, digest, utc_now
+
+
+class AuditStore:
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as db:
+            db.executescript("""
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS runs (
+                    run_id TEXT PRIMARY KEY, simulation_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL, genesis_hash TEXT NOT NULL,
+                    signer TEXT NOT NULL, status TEXT NOT NULL, error TEXT);
+                CREATE TABLE IF NOT EXISTS events (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_id TEXT UNIQUE NOT NULL, run_id TEXT NOT NULL,
+                    platform TEXT NOT NULL, round_num INTEGER NOT NULL,
+                    agent_id INTEGER, kind TEXT NOT NULL, payload TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS event_stream ON events(run_id,platform,agent_id,sequence);
+                CREATE TABLE IF NOT EXISTS batches (
+                    batch_id TEXT PRIMARY KEY, run_id TEXT NOT NULL,
+                    first_sequence INTEGER NOT NULL, last_sequence INTEGER NOT NULL,
+                    state TEXT NOT NULL DEFAULT 'pending');
+                CREATE TABLE IF NOT EXISTS event_batches (
+                    event_id TEXT PRIMARY KEY, batch_id TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS parts (
+                    batch_id TEXT NOT NULL, part_num INTEGER NOT NULL,
+                    memo TEXT NOT NULL, transaction_id INTEGER,
+                    PRIMARY KEY(batch_id,part_num));
+                CREATE TABLE IF NOT EXISTS transactions (
+                    transaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    run_id TEXT NOT NULL, wire BLOB NOT NULL, signature TEXT NOT NULL UNIQUE,
+                    last_valid_height INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'signed',
+                    slot INTEGER, error TEXT);
+                CREATE TRIGGER IF NOT EXISTS immutable_events_update
+                    BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'immutable event'); END;
+                CREATE TRIGGER IF NOT EXISTS immutable_events_delete
+                    BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'immutable event'); END;
+            """)
+
+    @contextmanager
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=30)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA synchronous=FULL")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def create_run(self, simulation_id: str, genesis_hash: str, signer: str) -> str:
+        run_id = str(uuid.uuid4())
+        with self.connect() as db:
+            db.execute("INSERT INTO runs VALUES (?,?,?,?,?,'running',NULL)",
+                       (run_id, simulation_id, utc_now(), genesis_hash, signer))
+        return run_id
+
+    def run(self, run_id: str | None = None) -> dict | None:
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM runs WHERE run_id=?", (run_id,)).fetchone() if run_id else db.execute(
+                "SELECT * FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+    def set_status(self, run_id: str, status: str, error: str | None = None):
+        with self.connect() as db:
+            db.execute("UPDATE runs SET status=?,error=? WHERE run_id=?", (status, error, run_id))
+
+    def append(self, run_id: str, kind: str, *, platform="system", round_num=-1,
+               agent_id=None, **fields) -> dict:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM runs WHERE run_id=?", (run_id,)).fetchone():
+                raise ValueError("unknown audit run")
+            previous = db.execute(
+                "SELECT event_id FROM events WHERE run_id=? AND platform=? AND agent_id IS ? ORDER BY sequence DESC LIMIT 1",
+                (run_id, platform, agent_id)).fetchone()
+            sequence = db.execute("SELECT COALESCE(MAX(sequence),0)+1 FROM events").fetchone()[0]
+            record = dict(fields, schema_version=1, run_id=run_id, kind=kind,
+                          platform=platform, round_num=round_num, agent_id=agent_id,
+                          sequence=sequence, timestamp=utc_now(),
+                          previous_id=previous[0] if previous else None)
+            record["event_id"] = digest(record)
+            db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
+                       (sequence, record["event_id"], run_id, platform, round_num,
+                        agent_id, kind, canonical(record).decode()))
+        return record
+
+    def events(self, run_id: str, *, cursor=0, limit=100, agent_id=None,
+               platform=None, round_num=None) -> list[dict]:
+        sql = "SELECT payload FROM events WHERE run_id=? AND sequence>?"
+        params = [run_id, cursor]
+        for column, value in (("agent_id", agent_id), ("platform", platform), ("round_num", round_num)):
+            if value is not None:
+                sql += f" AND {column}=?"
+                params.append(value)
+        sql += " ORDER BY sequence LIMIT ?"
+        params.append(limit)
+        with self.connect() as db:
+            return [json.loads(r[0]) for r in db.execute(sql, params)]
+
+    def iterate(self, run_id: str):
+        cursor = 0
+        while records := self.events(run_id, cursor=cursor, limit=500):
+            yield from records
+            cursor = records[-1]["sequence"]
+
+    def event(self, run_id: str, event_id: str) -> dict | None:
+        with self.connect() as db:
+            row = db.execute("SELECT payload FROM events WHERE event_id=? AND run_id=?", (event_id, run_id)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def prepare_batch(self, run_id: str) -> bool:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("""SELECT e.payload FROM events e LEFT JOIN event_batches b
+                ON e.event_id=b.event_id WHERE e.run_id=? AND b.event_id IS NULL
+                ORDER BY e.sequence LIMIT 100""", (run_id,)).fetchall()
+            records, size = [], 0
+            for row in rows:
+                if records and size + len(row[0].encode()) > MAX_BATCH_BYTES:
+                    break
+                records.append(json.loads(row[0]))
+                size += len(row[0].encode())
+            if not records:
+                return False
+            identity, memos = encode_batch(records)
+            db.execute("INSERT INTO batches(batch_id,run_id,first_sequence,last_sequence) VALUES (?,?,?,?)",
+                       (identity, run_id, records[0]["sequence"], records[-1]["sequence"]))
+            db.executemany("INSERT INTO event_batches VALUES (?,?)", [(r["event_id"], identity) for r in records])
+            db.executemany("INSERT INTO parts(batch_id,part_num,memo) VALUES (?,?,?)",
+                           [(identity, i, memo) for i, memo in enumerate(memos)])
+        return True
+
+    def status(self, run_id: str | None = None) -> dict:
+        run = self.run(run_id)
+        if not run:
+            return {"status": "unaudited", "records": 0, "finalized_records": 0}
+        with self.connect() as db:
+            counts = db.execute("""SELECT COUNT(*),COALESCE(SUM(b.state='finalized'),0)
+                FROM events e LEFT JOIN event_batches eb ON e.event_id=eb.event_id
+                LEFT JOIN batches b ON b.batch_id=eb.batch_id WHERE e.run_id=?""", (run["run_id"],)).fetchone()
+            transactions = db.execute("SELECT COUNT(*) FROM transactions WHERE run_id=?", (run["run_id"],)).fetchone()[0]
+        return dict(run, records=counts[0], finalized_records=counts[1],
+                    pending_records=counts[0] - counts[1], transactions=transactions)
+
+    def receipts(self, event_id: str) -> list[dict]:
+        with self.connect() as db:
+            return [dict(r) for r in db.execute("""SELECT DISTINCT t.signature,t.state,t.slot
+                FROM event_batches eb JOIN parts p ON p.batch_id=eb.batch_id
+                JOIN transactions t ON t.transaction_id=p.transaction_id
+                WHERE eb.event_id=? ORDER BY t.transaction_id""", (event_id,))]
