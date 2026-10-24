@@ -135,6 +135,14 @@ audit trail. It is updated with each implementation milestone.
   review skills, and Taste's app-screen guidance to the testing suite. These
   skills are development tools, not application dependencies.
 
+## 8. Automatic orchestration and model selection
+
+- Added shared provider connection validation and model discovery using the
+  existing OpenAI-compatible client. Separate orchestrator and swarm model IDs
+  can be selected; empty selections resolve from provider-advertised text models.
+- A user-supplied Gemini key is stored only in the ignored, owner-only local
+  settings file. It is absent from application code, commits, and audit exports.
+
 ## File inventory relative to the baseline
 
 | Changed original files | Change |
