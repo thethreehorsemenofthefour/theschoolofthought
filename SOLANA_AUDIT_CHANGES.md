@@ -142,6 +142,10 @@ audit trail. It is updated with each implementation milestone.
   can be selected; empty selections resolve from provider-advertised text models.
 - A user-supplied Gemini key is stored only in the ignored, owner-only local
   settings file. It is absent from application code, commits, and audit exports.
+- Added automatic persistent local-validator startup and signer funding through
+  its local faucet. The launcher and run worker share this setup; it pins ledger,
+  validator, and signer identity and prevents concurrent duplicate startup.
+  Runtime setup never downloads software or contacts an external Solana service.
 
 ## File inventory relative to the baseline
 
