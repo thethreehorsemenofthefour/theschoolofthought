@@ -197,3 +197,86 @@ async def test_restart_settles_batch_when_finalized_receipts_were_already_commit
     assert store.status(run)["pending_records"] == 0
     assert chain.calls.count("sendTransaction") == sent_before
     await client.http.aclose()
+
+
+def test_spawned_members_exist_in_graph_before_their_first_decision(tmp_path):
+    store = AuditStore(tmp_path / "audit.sqlite3")
+    run = store.create_run("orchestrated", "genesis", "signer")
+    decision = store.append(
+        run,
+        "decision",
+        platform="swarm",
+        agent_id=-1,
+        entity_uuid="orchestrator-identity",
+        action="SPAWN_SWARM",
+    )
+    spawned = store.append(
+        run,
+        "swarm_spawn",
+        platform="swarm",
+        agent_id=-1,
+        entity_uuid="orchestrator-identity",
+        decision_id=decision["event_id"],
+        agents=[
+            {
+                "agent_id": 0,
+                "name": "Researcher",
+                "role": "member",
+                "entity_uuid": "researcher-identity",
+            },
+            {
+                "agent_id": 1,
+                "name": "Reviewer",
+                "role": "member",
+                "entity_uuid": "reviewer-identity",
+            },
+        ],
+    )
+    exported = json.loads("".join(graph_stream(store, run)))
+    nodes = {node["id"]: node for node in exported["nodes"]}
+    assert nodes[f"agent:{run}:swarm:0"]["entity_uuid"] == "researcher-identity"
+    assert nodes[f"agent:{run}:swarm:1"]["name"] == "Reviewer"
+    assert nodes[f"agent:{run}:swarm:1"]["role"] == "member"
+    assert all(
+        edge["source"] in nodes and edge["target"] in nodes
+        for edge in exported["edges"]
+    )
+    store.append(run, "decision", platform="swarm", agent_id=0)
+    exported = json.loads("".join(graph_stream(store, run)))
+    researcher = next(
+        node for node in exported["nodes"] if node["id"] == f"agent:{run}:swarm:0"
+    )
+    assert researcher["entity_uuid"] == "researcher-identity"
+    assert store.event(run, spawned["event_id"]) == spawned
+    store.close()
+
+
+def test_spawn_declaration_enriches_a_referenced_agent_without_mutating_events(
+    tmp_path,
+):
+    store = AuditStore(tmp_path / "audit.sqlite3")
+    run = store.create_run("orchestrated", "genesis", "signer")
+    earlier = store.append(
+        run,
+        "decision",
+        platform="swarm",
+        agent_id=-1,
+        source_references=[
+            {"kind": "agent", "platform": "swarm", "id": "0", "relation": "references"}
+        ],
+    )
+    store.append(
+        run,
+        "swarm_spawn",
+        platform="swarm",
+        agent_id=-1,
+        decision_id=earlier["event_id"],
+        agents=[{"agent_id": 0, "name": "Worker", "entity_uuid": "declared-identity"}],
+    )
+    exported = json.loads("".join(graph_stream(store, run)))
+    member = next(
+        node for node in exported["nodes"] if node["id"] == f"agent:{run}:swarm:0"
+    )
+    assert member["entity_uuid"] == "declared-identity" and member["name"] == "Worker"
+    assert store.event(run, earlier["event_id"]) == earlier
+    store.close()

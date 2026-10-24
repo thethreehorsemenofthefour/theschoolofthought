@@ -1,9 +1,4 @@
-"""Task-agnostic swarm tests with explicit summaries and local publication.
-
-This harness has no graph service or embedding dependency. Demo mode is a
-deterministic fixture; model mode makes one OpenAI-compatible request per actor
-per round, including through Gemini's compatible endpoint.
-"""
+"""Model-driven orchestration with complete input/output capture and local Solana."""
 
 import asyncio
 import copy
@@ -15,19 +10,31 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .lease import AuditLease
+from .model_config import create_model_client
 from .records import CaptureError, canonical, digest, summary_fields
 from .solana import PROJECT_ROOT, AuditConfig, MemoPublisher, SolanaClient
 from .store import AuditStore
 
-GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+EXPLANATION = (
+    "Provide a concise explicit decision_summary, selection_reasons (nonempty string list), "
+    "and salient_observations (string list, may be empty). Do not provide private internal "
+    "reasoning or an internal chain-of-thought transcript. "
+)
+ORCHESTRATOR_PERSONA = (
+    "Create the smallest useful team and number of steps for the input, then combine "
+    "the members' results into a final output."
+)
 
 
 def _failure_reason(error):
-    if isinstance(error, (ValueError, TypeError, CaptureError)):
-        return "Model decision could not be validated"
+    if isinstance(
+        error, (ValueError, TypeError, CaptureError, IndexError, AttributeError)
+    ):
+        return "Model response could not be validated"
     return {
         400: "Provider rejected the request; check the model and its JSON support",
         401: "Provider authentication failed; check the API key",
+        402: "Provider credits are depleted; add credits or use another API key",
         403: "Provider access was denied; check the API key and model access",
         404: "Provider endpoint or model was not found",
         429: "Provider rate or quota limit was reached",
@@ -44,67 +51,57 @@ def _local_host(hostname):
 
 
 def _validate_options(options):
-    if options.get("mode") not in ("demo", "model"):
-        raise ValueError("mode must be demo or model")
-    if type(options.get("rounds")) is not int or options["rounds"] < 1:
+    if "mode" in options or "members" in options:
+        raise ValueError("Runs are model-driven; the orchestrator creates the members")
+    if "rounds" in options and (
+        type(options["rounds"]) is not int or options["rounds"] < 1
+    ):
         raise ValueError("rounds must be a positive integer")
     if "context" not in options:
         raise ValueError("Provide a context value, including null for an empty context")
     canonical(options["context"])
-    members = options.get("members")
-    if not isinstance(members, list) or not members:
-        raise ValueError("Provide at least one member")
-    for member in members:
-        if (
-            not isinstance(member, dict)
-            or not isinstance(member.get("name"), str)
-            or not member["name"].strip()
-        ):
-            raise ValueError("Each member needs a name")
-        if not isinstance(member.get("persona", ""), str):
-            raise TypeError("A member persona must be text")
-        canonical(member.get("context"))
 
 
-def _model_settings(settings):
-    provider = settings.get("provider", "local")
-    if provider not in ("gemini", "openai-compatible", "local"):
-        raise ValueError("Unknown model provider")
-    base_url = settings.get("llm_base_url") or (
-        GEMINI_BASE_URL if provider == "gemini" else "http://127.0.0.1:11434/v1"
-    )
-    parsed = urlparse(base_url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("The model endpoint must be an HTTP(S) URL")
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("Put model credentials in the API key field, not the URL")
-    if (
-        not _local_host(parsed.hostname)
-        and settings.get("allow_remote_llm") is not True
-    ):
-        raise ValueError("Enable remote model calls before using a hosted provider")
-    if provider == "local" and not _local_host(parsed.hostname):
-        raise ValueError("Local model mode requires a loopback endpoint")
-    model = settings.get("llm_model", "").strip()
-    if not model:
-        raise ValueError("Enter the model name before starting a model test")
-    key = settings.get("llm_api_key", "")
-    if not _local_host(parsed.hostname) and not key:
-        raise ValueError("Enter your provider API key before starting a model test")
-    return base_url, model, key or "local"
-
-
-def _parse_decision(value):
+def _json_object(value):
     if isinstance(value, str):
         value = value.strip()
         if value.startswith("```json") and value.endswith("```"):
             value = value[7:-3].strip()
         value = json.loads(value)
     if not isinstance(value, dict):
-        raise CaptureError("A decision must be a JSON object")
+        raise CaptureError("A model response must be a JSON object")
+    canonical(value)
+    return value
+
+
+def _parse_plan(value):
+    plan = copy.deepcopy(_json_object(value))
+    _, summary = summary_fields(plan)
+    if type(plan.get("rounds")) is not int or plan["rounds"] < 1:
+        raise CaptureError("The orchestrator must choose a positive number of steps")
+    members = plan.get("members")
+    if not isinstance(members, list) or not members:
+        raise CaptureError("The orchestrator must create at least one member")
+    for member in members:
+        if (
+            not isinstance(member, dict)
+            or not isinstance(member.get("name"), str)
+            or not member["name"].strip()
+            or not isinstance(member.get("persona", ""), str)
+        ):
+            raise CaptureError(
+                "Each generated member needs a name and text instructions"
+            )
+        member["name"] = member["name"].strip()
+        member.setdefault("persona", "")
+        canonical(member.get("context"))
+    return plan, summary
+
+
+def _parse_decision(value):
+    value = _json_object(value)
     if "output" not in value:
         raise CaptureError("A decision must include an output value")
-    canonical(value["output"])
     action = value.get("action")
     if action is None:
         action = "RESPOND"
@@ -113,66 +110,56 @@ def _parse_decision(value):
     arguments = value.get("action_args", {})
     if not isinstance(arguments, dict):
         raise CaptureError("action_args must be an object")
-    canonical(arguments)
-    _, summary = summary_fields(
-        {
-            key: value.get(key)
-            for key in ("decision_summary", "selection_reasons", "salient_observations")
-        }
-    )
+    _, summary = summary_fields(value)
     return action, arguments, summary, value["output"]
 
 
-def _demo_decision(member, step, input_context):
-    return {
-        "output": {
-            "fixture": True,
-            "member": member["name"],
-            "step": step,
-            "context": copy.deepcopy(input_context["context"]),
-            "member_context": copy.deepcopy(input_context["member_context"]),
-            "prior_output_count": len(input_context["prior_outputs"]),
-        },
-        "decision_summary": f"Return a deterministic context fixture for {member['name']} at step {step}",
-        "selection_reasons": [
-            "Echo the supplied arbitrary JSON context without imposing a task domain",
-            "Include the current member, step, and number of earlier outputs for inspection",
-        ],
-        "salient_observations": [
-            f"There are {len(input_context['prior_outputs'])} outputs from earlier steps",
-            "This is labelled demo data, not output from an AI model",
-        ],
-    }
+def _messages(system, data):
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+    ]
+
+
+def _planning_prompt(context, rounds):
+    return _messages(
+        "You orchestrate a task-agnostic swarm. Choose the smallest useful team and number of steps "
+        "based on the supplied input. Create complementary members only when they help the task. "
+        "Do not assume a social platform or impose a domain on the input. Return a JSON object "
+        "with members (nonempty list of objects containing name, persona instructions, and optional "
+        "arbitrary JSON context), rounds (positive integer), and the explanation fields. "
+        "If requested_rounds is supplied, use that number of steps. " + EXPLANATION,
+        {"task": "SPAWN_SWARM", "context": context, "requested_rounds": rounds},
+    )
 
 
 def _prompt(member, input_context, step):
-    return [
+    return _messages(
+        "You are a member of a task-agnostic swarm. Work on the supplied input using your persona, "
+        "original context, individual context, and all earlier outputs provided. Return a JSON object "
+        "with output (any JSON value including text, object, array, scalar, or null) and the explanation "
+        "fields. Optional action is any descriptive text label (default RESPOND), and action_args is "
+        "an object (default {}). An action label describes your output; it does not execute a tool. "
+        + EXPLANATION,
         {
-            "role": "system",
-            "content": (
-                "You are a member of a task-agnostic swarm. Work on the supplied context and return a JSON object. "
-                "Provide a concise explicit explanation, main stated reasons, and salient observations. "
-                "Do not provide private internal reasoning or an internal chain-of-thought transcript. "
-                "Required fields: output (any JSON value, including text, object, array, scalar, or null), "
-                "decision_summary, selection_reasons (nonempty string list), and salient_observations "
-                "(string list, may be empty). Optional fields: action (any descriptive text label, default RESPOND), "
-                "and action_args (an object, default {}). An action label describes your output; it does not execute a tool. "
-                "Use your persona, the original context, your individual context, and all earlier outputs provided."
-            ),
+            "task": "MEMBER_DECISION",
+            "agent_id": member["agent_id"],
+            "name": member["name"],
+            "persona": member.get("persona", ""),
+            "step": step,
+            "input_context": input_context,
         },
-        {
-            "role": "user",
-            "content": json.dumps(
-                {
-                    "name": member["name"],
-                    "persona": member.get("persona", ""),
-                    "step": step,
-                    "input_context": input_context,
-                },
-                ensure_ascii=False,
-            ),
-        },
-    ]
+    )
+
+
+def _synthesis_prompt(input_context):
+    return _messages(
+        "You orchestrated this swarm. Combine its recorded outputs into the final result requested "
+        "by the original context. Preserve uncertainty and disagreements where relevant. Return a JSON "
+        "object with output (any JSON value) and the explanation fields. "
+        + EXPLANATION,
+        {"task": "SYNTHESIZE", "input_context": input_context},
+    )
 
 
 async def _interruptible(awaitable, stop):
@@ -195,13 +182,14 @@ async def _interruptible(awaitable, stop):
 async def run_test(
     directory: Path, options: dict, settings: dict, progress, stop: threading.Event
 ) -> dict:
-    """Run a controlled swarm test and return only after its final checkpoint.
-
-    ``progress`` receives non-secret state dictionaries. ``stop`` can be set by
-    the HTTP application's worker manager without sharing an asyncio loop.
-    """
+    """Create the swarm, run it, and synthesize an output with finalized checkpoints."""
     _validate_options(options)
-    model_settings = _model_settings(settings) if options["mode"] == "model" else None
+    models = {
+        role: settings.get(f"{role}_model", "").strip()
+        for role in ("orchestrator", "swarm")
+    }
+    if not all(models.values()):
+        raise ValueError("Choose orchestrator and swarm models before running")
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     keypair = Path(settings.get("solana_keypair_path", ".local/solana/payer.json"))
@@ -228,31 +216,28 @@ async def run_test(
             expected_genesis_hash=settings.get("expected_genesis_hash") or None,
         )
     )
-    async_stop = asyncio.Event()
-    members = [
-        {
-            **member,
-            "persona": member.get("persona", ""),
-            "agent_id": index,
-            "entity_uuid": str(uuid.uuid4()),
-        }
-        for index, member in enumerate(options["members"])
-    ]
+    orchestrator = {
+        "name": "Orchestrator",
+        "persona": ORCHESTRATOR_PERSONA,
+        "agent_id": -1,
+        "entity_uuid": str(uuid.uuid4()),
+        "role": "orchestrator",
+    }
     scenario = {
         "schema_version": 1,
         "simulation_id": directory.name,
-        **options,
-        "members": members,
-        "model_provider": settings.get("provider")
-        if options["mode"] == "model"
-        else None,
-        "model_name": settings.get("llm_model") if options["mode"] == "model" else None,
+        "context": options["context"],
+        "mode": "model",
+        "model_provider": settings.get("provider"),
+        "orchestrator_model": models["orchestrator"],
+        "swarm_model": models["swarm"],
     }
-    store = None
-    run_id = None
-    model_client = None
-    model_calls = 0
+    store = run_id = model_client = None
+    model_calls, rounds = 0, 0
+    members = []
     platform = "swarm"
+    outputs = []
+    async_stop = asyncio.Event()
     lease = AuditLease(directory / "audit/audit.producer.lock")
 
     async def watch_stop():
@@ -262,17 +247,88 @@ async def run_test(
 
     watcher = asyncio.create_task(watch_stop())
 
-    def notify(status, round_num, message):
+    def write(name, value):
+        (directory / name).write_text(json.dumps(value, ensure_ascii=False, indent=2))
+
+    def notify(status, step, message):
         progress(
             {
                 "status": status,
-                "round": round_num,
-                "total_rounds": options["rounds"],
+                "round": step,
+                "total_rounds": rounds,
                 "run_id": run_id,
                 "message": message,
                 "model_calls": model_calls,
+                "member_count": len(members),
+                "orchestrator_model": models["orchestrator"],
+                "swarm_model": models["swarm"],
             }
         )
+
+    def actor_fields(actor, step, input_context):
+        return {
+            "platform": platform,
+            "round_num": step,
+            "agent_id": actor["agent_id"],
+            "entity_uuid": actor["entity_uuid"],
+            "agent_name": actor["name"],
+            "role": actor.get("role", "member"),
+            "input_context": input_context,
+            "context_parent_ids": [
+                item["event_id"] for item in input_context.get("prior_outputs", [])
+            ],
+        }
+
+    def record_decision(actor, step, input_context, selected):
+        action, arguments, summary, output = selected
+        return store.append(
+            run_id,
+            "decision",
+            **actor_fields(actor, step, input_context),
+            action=action,
+            action_args=arguments,
+            output=output,
+            **summary,
+            summary_source="model",
+            model=models["orchestrator" if actor["agent_id"] == -1 else "swarm"],
+        )
+
+    def record_outcome(actor, step, decision):
+        store.append(
+            run_id,
+            "outcome",
+            platform=platform,
+            round_num=step,
+            agent_id=actor["agent_id"],
+            entity_uuid=actor["entity_uuid"],
+            agent_name=actor["name"],
+            role=actor.get("role", "member"),
+            action=decision["action"],
+            decision_id=decision["event_id"],
+            success=True,
+            result={"output": decision["output"]},
+        )
+
+    async def request(model, messages):
+        nonlocal model_calls
+        model_calls += 1
+        response = await model_client.chat.completions.create(
+            model=model, messages=messages, response_format={"type": "json_object"}
+        )
+        return response.choices[0].message.content
+
+    async def failure(actor, step, input_context, error):
+        reason = _failure_reason(error)
+        store.append(
+            run_id,
+            "capture_error",
+            **actor_fields(actor, step, input_context),
+            reason=reason,
+            error_type=type(error).__name__,
+        )
+        notify("waiting_for_finality", step, "Finalizing the captured failure")
+        await publisher.flush(async_stop)
+        raise CaptureError(reason) from None
 
     try:
         lease.acquire()
@@ -282,85 +338,109 @@ async def run_test(
                 "simulation_id": directory.name,
                 "model_calls": 0,
             }
-        (directory / "scenario.json").write_text(
-            json.dumps(scenario, ensure_ascii=False, indent=2)
-        )
-        (directory / "profiles.json").write_text(
-            json.dumps(members, ensure_ascii=False, indent=2)
-        )
-        (directory / "simulation_config.json").write_text(
-            json.dumps(
-                {
-                    "simulation_id": directory.name,
-                    "time_config": {"total_rounds": options["rounds"]},
-                    "agent_configs": [
-                        {**member, "entity_name": member["name"]} for member in members
-                    ],
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        write("scenario.json", scenario)
         notify("running", 0, "Checking the local Solana signer and ledger")
         genesis, signer = await _interruptible(client.preflight(), async_stop)
         store = AuditStore(directory / "audit/audit.sqlite3")
         run_id = store.create_run(directory.name, genesis, signer)
         scenario["run_id"] = run_id
-        (directory / "scenario.json").write_text(
-            json.dumps(scenario, ensure_ascii=False, indent=2)
-        )
+        write("scenario.json", scenario)
         store.append(
             run_id,
             "run_start",
             simulation_id=directory.name,
             context=options["context"],
-            mode=options["mode"],
+            mode="model",
             platform=platform,
             genesis_hash=genesis,
             signer=signer,
-            agents=members,
-            total_rounds=options["rounds"],
-            summary_source="fixture" if options["mode"] == "demo" else "model",
+            agents=[orchestrator],
+            orchestrator_model=models["orchestrator"],
+            swarm_model=models["swarm"],
+            summary_source="model",
         )
         publisher = MemoPublisher(store, run_id, client)
-        outputs = []
-        if model_settings:
-            import httpx
-            from openai import AsyncOpenAI
-
-            endpoint, model_name, api_key = model_settings
-            model_client = AsyncOpenAI(
-                api_key=api_key,
-                base_url=endpoint,
-                timeout=60,
-                max_retries=0,
-                http_client=httpx.AsyncClient(trust_env=False),
+        model_client = create_model_client(settings)
+        planning_context = {
+            "context": options["context"],
+            "requested_rounds": options.get("rounds"),
+            "prior_outputs": [],
+        }
+        notify("planning", 0, "Creating the swarm from your input")
+        try:
+            raw = await _interruptible(
+                request(
+                    models["orchestrator"],
+                    _planning_prompt(options["context"], options.get("rounds")),
+                ),
+                async_stop,
             )
+            plan, summary = _parse_plan(raw)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 -- persist provider failures before stopping
+            await failure(orchestrator, 0, planning_context, error)
+        rounds = options.get("rounds", plan["rounds"])
+        members = [
+            {
+                **member,
+                "agent_id": index,
+                "entity_uuid": str(uuid.uuid4()),
+                "role": "member",
+            }
+            for index, member in enumerate(plan["members"])
+        ]
+        decision = record_decision(
+            orchestrator, 0, planning_context, ("SPAWN_SWARM", {}, summary, plan)
+        )
+        store.append(
+            run_id,
+            "swarm_spawn",
+            platform=platform,
+            round_num=0,
+            agent_id=-1,
+            agent_name=orchestrator["name"],
+            entity_uuid=orchestrator["entity_uuid"],
+            role="orchestrator",
+            decision_id=decision["event_id"],
+            agents=members,
+            total_rounds=rounds,
+            success=True,
+            result={"members": members, "total_rounds": rounds},
+        )
+        scenario.update(members=members, rounds=rounds, plan=plan)
+        write("scenario.json", scenario)
+        write("profiles.json", members)
+        write(
+            "simulation_config.json",
+            {
+                "simulation_id": directory.name,
+                "time_config": {"total_rounds": rounds},
+                "agent_configs": [
+                    {**member, "entity_name": member["name"]} for member in members
+                ],
+            },
+        )
+        write(
+            "outputs.json",
+            {"run_id": run_id, "context": options["context"], "outputs": outputs},
+        )
+        notify("waiting_for_finality", 0, "Finalizing the orchestrator's team and plan")
+        await publisher.flush(async_stop)
         concurrency = asyncio.Semaphore(4)
 
         async def choose(member, input_context, step):
-            nonlocal model_calls
             async with concurrency:
                 if async_stop.is_set():
                     raise asyncio.CancelledError
-                if options["mode"] == "demo":
-                    raw = _demo_decision(member, step, input_context)
-                else:
-                    model_calls += 1
-                    response = await model_client.chat.completions.create(
-                        model=model_name,
-                        messages=_prompt(member, input_context, step),
-                        response_format={"type": "json_object"},
-                    )
-                    raw = response.choices[0].message.content
-                return _parse_decision(raw)
+                return _parse_decision(
+                    await request(models["swarm"], _prompt(member, input_context, step))
+                )
 
-        for round_num in range(1, options["rounds"] + 1):
+        for step in range(1, rounds + 1):
             if async_stop.is_set():
                 raise asyncio.CancelledError
-            notify(
-                "running", round_num, "Collecting one decision from each swarm member"
-            )
+            notify("running", step, "Collecting the swarm's outputs")
             input_contexts = [
                 {
                     "context": copy.deepcopy(options["context"]),
@@ -372,7 +452,7 @@ async def run_test(
             selections = await _interruptible(
                 asyncio.gather(
                     *[
-                        choose(member, context, round_num)
+                        choose(member, context, step)
                         for member, context in zip(members, input_contexts, strict=True)
                     ],
                     return_exceptions=True,
@@ -383,59 +463,26 @@ async def run_test(
             for member, input_context, selected in zip(
                 members, input_contexts, selections, strict=True
             ):
-                common = {
-                    "platform": platform,
-                    "round_num": round_num,
-                    "agent_id": member["agent_id"],
-                    "entity_uuid": member["entity_uuid"],
-                    "agent_name": member["name"],
-                    "input_context": input_context,
-                    "context_parent_ids": [
-                        output["event_id"] for output in input_context["prior_outputs"]
-                    ],
-                }
                 if isinstance(selected, BaseException):
                     reason = _failure_reason(selected)
                     store.append(
                         run_id,
                         "capture_error",
-                        **common,
+                        **actor_fields(member, step, input_context),
                         reason=reason,
                         error_type=type(selected).__name__,
                     )
                     errors.append(reason)
                     continue
-                action, arguments, summary, output = selected
-                decision = store.append(
-                    run_id,
-                    "decision",
-                    **common,
-                    action=action,
-                    action_args=arguments,
-                    output=output,
-                    **summary,
-                    summary_source="fixture" if options["mode"] == "demo" else "model",
-                )
-                store.append(
-                    run_id,
-                    "outcome",
-                    platform=platform,
-                    round_num=round_num,
-                    agent_id=member["agent_id"],
-                    entity_uuid=member["entity_uuid"],
-                    agent_name=member["name"],
-                    action=action,
-                    decision_id=decision["event_id"],
-                    success=True,
-                    result={"output": output},
-                )
+                decision = record_decision(member, step, input_context, selected)
+                record_outcome(member, step, decision)
                 outputs.append(
                     {
                         "event_id": decision["event_id"],
                         "agent_id": member["agent_id"],
                         "name": member["name"],
-                        "step": round_num,
-                        "output": copy.deepcopy(output),
+                        "step": step,
+                        "output": copy.deepcopy(decision["output"]),
                     }
                 )
             with store.connect() as db:
@@ -443,40 +490,68 @@ async def run_test(
                     row[0]
                     for row in db.execute(
                         "SELECT event_id FROM events WHERE run_id=? AND round_num=? ORDER BY sequence",
-                        (run_id, round_num),
+                        (run_id, step),
                     )
                 ]
             store.append(
                 run_id,
                 "round_manifest",
                 platform=platform,
-                round_num=round_num,
+                round_num=step,
                 participants=[member["agent_id"] for member in members],
                 record_count=len(ids),
                 records_digest=digest(ids),
                 capture_complete=not errors,
             )
-            (directory / "outputs.json").write_text(
-                json.dumps(
-                    {
-                        "run_id": run_id,
-                        "context": options["context"],
-                        "outputs": outputs,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
+            write(
+                "outputs.json",
+                {"run_id": run_id, "context": options["context"], "outputs": outputs},
             )
-            notify(
-                "waiting_for_finality",
-                round_num,
-                "Waiting for all round records to finalize on local Solana",
-            )
+            notify("waiting_for_finality", step, "Finalizing the step on local Solana")
             await publisher.flush(async_stop)
             if errors:
                 raise CaptureError(
-                    "Round capture failed: " + "; ".join(dict.fromkeys(errors))
+                    "Step capture failed: " + "; ".join(dict.fromkeys(errors))
                 )
+
+        synthesis_context = {
+            "context": copy.deepcopy(options["context"]),
+            "plan": plan,
+            "members": members,
+            "prior_outputs": copy.deepcopy(outputs),
+        }
+        notify("synthesizing", rounds, "Combining the swarm's results")
+        try:
+            selected = _parse_decision(
+                await _interruptible(
+                    request(
+                        models["orchestrator"], _synthesis_prompt(synthesis_context)
+                    ),
+                    async_stop,
+                )
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 -- persist provider failures before stopping
+            await failure(orchestrator, rounds + 1, synthesis_context, error)
+        _, arguments, summary, final_output = selected
+        final = record_decision(
+            orchestrator,
+            rounds + 1,
+            synthesis_context,
+            ("SYNTHESIZE", arguments, summary, final_output),
+        )
+        record_outcome(orchestrator, rounds + 1, final)
+        write(
+            "outputs.json",
+            {
+                "run_id": run_id,
+                "context": options["context"],
+                "outputs": outputs,
+                "final_output": final_output,
+                "final_decision_id": final["event_id"],
+            },
+        )
         record_ids = [record["event_id"] for record in store.iterate(run_id)]
         store.append(
             run_id,
@@ -485,16 +560,17 @@ async def run_test(
             outcome="completed",
             record_count=len(record_ids),
             records_digest=digest(record_ids),
-            platform_rounds={platform: options["rounds"]},
+            platform_rounds={platform: rounds},
             model_calls=model_calls,
         )
-        notify("waiting_for_finality", options["rounds"], "Finalizing the run manifest")
+        notify("waiting_for_finality", rounds, "Finalizing the result and run manifest")
         await publisher.flush(async_stop)
         store.set_status(run_id, "completed")
         return {
             **store.status(run_id),
             "model_calls": model_calls,
             "outputs": len(outputs),
+            "final_output": final_output,
         }
     except asyncio.CancelledError:
         if store and run_id:
@@ -513,20 +589,19 @@ async def run_test(
             "simulation_id": directory.name,
             "model_calls": model_calls,
         }
-    except BaseException as exc:
+    except BaseException as error:
         if store and run_id:
             store.set_status(
                 run_id,
                 "capture_failed",
-                str(exc)
-                if isinstance(exc, CaptureError)
-                else "Test run failed; inspect audit records and the configured provider",
+                str(error)
+                if isinstance(error, CaptureError)
+                else "Run failed; inspect audit records and the configured provider",
             )
-        # Do not expose a provider's raw exception text; it may echo credentials.
-        if isinstance(exc, (ValueError, CaptureError)):
+        if isinstance(error, (ValueError, CaptureError)):
             raise
         raise RuntimeError(
-            "Test run failed; check the provider configuration or local Solana status"
+            "Run failed; check the provider configuration or local Solana status"
         ) from None
     finally:
         watcher.cancel()

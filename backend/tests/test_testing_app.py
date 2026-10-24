@@ -25,7 +25,9 @@ def test_app_starts_without_keys_and_serves_buildless_ui(app):
     assert client.get("/static/app.js").status_code == 200
     settings = client.get("/api/settings").json["settings"]
     assert settings["provider"] == "gemini"
-    assert settings["allow_remote_llm"] is False
+    assert "allow_remote_llm" not in settings
+    assert settings["orchestrator_model"] == settings["swarm_model"] == ""
+    assert "solana_rpc_url" not in settings
     assert settings["llm_api_key_set"] is False
     assert "llm_api_key" not in settings
 
@@ -34,7 +36,12 @@ def test_settings_keep_keys_private_and_do_not_reuse_across_providers(app):
     client = app.test_client()
     key = "fixture-secret-not-a-real-provider-key"
     response = client.post(
-        "/api/settings", json={"llm_api_key": key, "llm_model": "my-gemini-model"}
+        "/api/settings",
+        json={
+            "llm_api_key": key,
+            "orchestrator_model": "planner",
+            "swarm_model": "worker",
+        },
     )
     assert response.status_code == 200 and response.json["settings"]["llm_api_key_set"]
     assert key.encode() not in response.data
@@ -56,7 +63,7 @@ def test_settings_keep_keys_private_and_do_not_reuse_across_providers(app):
     assert response.json["settings"]["llm_api_key_set"] is False
 
 
-def test_settings_validate_remote_opt_in_local_infrastructure_and_paths(app):
+def test_settings_keep_infrastructure_automatic_and_validate_provider_urls(app):
     client = app.test_client()
     assert (
         client.post(
@@ -82,7 +89,12 @@ def test_settings_validate_remote_opt_in_local_infrastructure_and_paths(app):
         == 400
     )
     client.post(
-        "/api/settings", json={"llm_model": "my-model", "llm_api_key": "fixture-key"}
+        "/api/settings",
+        json={
+            "orchestrator_model": "planner",
+            "swarm_model": "worker",
+            "llm_api_key": "fixture-key",
+        },
     )
     assert client.post("/api/runs", json={"mode": "model"}).status_code == 400
     assert not app.extensions["audit_jobs"].all()
@@ -159,7 +171,7 @@ def recorded(app):
     (directory / "scenario.json").write_text(
         json.dumps(
             {
-                "mode": "demo",
+                "mode": "model",
                 "topic": "A local test",
                 "members": [{"name": "Changed name", "persona": "Changed persona"}],
             }
@@ -203,7 +215,9 @@ def test_members_decision_pagination_outcomes_graph_and_pending_verification(
     assert client.get("/api/runs/missing").status_code == 404
 
 
-def test_jobs_accept_demo_without_keys_can_stop_and_store_no_credentials(tmp_path):
+def test_jobs_prepare_solana_resolve_models_can_stop_and_store_no_credentials(
+    tmp_path, monkeypatch
+):
     entered = threading.Event()
 
     async def engine(directory, options, settings, progress, stop):
@@ -212,13 +226,29 @@ def test_jobs_accept_demo_without_keys_can_stop_and_store_no_credentials(tmp_pat
             await asyncio.sleep(0.01)
         return {"status": "stopped", "model_calls": 0}
 
+    from unittest.mock import AsyncMock
+
+    from mirofish_audit.solana import AuditConfig
+
+    setup = AsyncMock(
+        return_value=AuditConfig(keypair_path=tmp_path / ".local/solana/payer.json")
+    )
+    monkeypatch.setattr("mirofish_audit.local_solana.ensure_local_solana", setup)
     app = create_app(workspace=tmp_path, engine=engine)
     client = app.test_client()
-    response = client.post("/api/runs", json={"mode": "demo", "rounds": 2})
+    client.post(
+        "/api/settings",
+        json={
+            "llm_api_key": "fixture-key",
+            "orchestrator_model": "planner",
+            "swarm_model": "worker",
+        },
+    )
+    response = client.post("/api/runs", json={"context": "Automatic team", "rounds": 2})
     assert response.status_code == 202
     job = response.json["job"]
     assert entered.wait(1)
-    assert client.post("/api/runs", json={"mode": "demo"}).status_code == 409
+    assert client.post("/api/runs", json={"context": "Another run"}).status_code == 409
     assert client.post(f"/api/jobs/{job['id']}/stop", json={}).status_code == 200
     deadline = time.monotonic() + 2
     while client.get(f"/api/jobs/{job['id']}").json["job"]["status"] != "stopped":
@@ -226,6 +256,8 @@ def test_jobs_accept_demo_without_keys_can_stop_and_store_no_credentials(tmp_pat
         time.sleep(0.01)
     job_file = tmp_path / ".local/test-app/jobs" / f"{job['id']}.json"
     assert "llm_api_key" not in job_file.read_text()
+    assert "fixture-key" not in job_file.read_text()
+    assert setup.await_count == 1
 
 
 @pytest.mark.parametrize(
@@ -255,21 +287,11 @@ def test_invalid_run_inputs_do_not_start_workers(app, body):
     ],
 )
 def test_context_is_task_agnostic_and_not_coerced(app, context):
-    options = validate_options(
-        {
-            "context": context,
-            "rounds": 11,
-            "members": [
-                {"name": f"Member {i}", "persona": "", "context": context}
-                for i in range(9)
-            ],
-        },
-        app.extensions["audit_settings"].read(),
-    )
-    assert options["context"] == context
-    assert options["members"][0]["context"] == context
-    assert options["rounds"] == 11 and len(options["members"]) == 9
-    assert "platform" not in options and "topic" not in options
+    settings = {**app.extensions["audit_settings"].read(), "llm_api_key": "fixture-key"}
+    options = validate_options({"context": context, "rounds": 11}, settings)
+    assert json.dumps(options["context"]) == json.dumps(context)
+    assert options["rounds"] == 11
+    assert "members" not in options and "mode" not in options
 
 
 def test_swarm_stream_filters_and_context_edges_have_no_social_dependency(app):
@@ -323,17 +345,17 @@ def test_run_summary_keeps_recorded_context_and_mode_after_scenario_changes(
     store = AuditStore(directory / "audit/audit.sqlite3")
     run = store.create_run("history-test", "fixture-genesis", "fixture-signer")
     store.append(
-        run, "run_start", platform="swarm", context=context, mode="demo", agents=[]
+        run, "run_start", platform="swarm", context=context, mode="model", agents=[]
     )
     (directory / "scenario.json").write_text(
-        json.dumps({"context": {"later": "task B"}, "mode": "model"})
+        json.dumps({"context": {"later": "task B"}, "mode": "edited"})
     )
     client = app.test_client()
     detail = client.get(f"/api/runs/{run}").json["run"]
     assert json.dumps(detail["context"]) == json.dumps(context)
-    assert detail["mode"] == "demo"
+    assert detail["mode"] == "model"
     summary = client.get("/api/runs").json["runs"][0]
-    assert summary["mode"] == "demo"
+    assert summary["mode"] == "model"
     assert summary["topic"] == (
         context if isinstance(context, str) else json.dumps(context, ensure_ascii=False)
     )
@@ -348,8 +370,156 @@ def test_legacy_run_summary_can_fall_back_to_current_configuration(app):
     store.append(run, "run_start", platform="swarm", agents=[])
     context = {"existing": "legacy configuration"}
     (directory / "scenario.json").write_text(
-        json.dumps({"context": context, "mode": "demo"})
+        json.dumps({"context": context, "mode": "model"})
     )
     detail = app.test_client().get(f"/api/runs/{run}").json["run"]
-    assert detail["context"] == context and detail["mode"] == "demo"
+    assert detail["context"] == context and detail["mode"] == "model"
+    store.close()
+
+
+def test_settings_accept_distinct_orchestrator_and_swarm_models(app):
+    response = app.test_client().post(
+        "/api/settings",
+        json={
+            "llm_api_key": "fixture-key",
+            "orchestrator_model": "planner-model",
+            "swarm_model": "worker-model",
+        },
+    )
+    assert response.status_code == 200
+    settings = response.json["settings"]
+    assert settings["orchestrator_model"] == "planner-model"
+    assert settings["swarm_model"] == "worker-model"
+    assert "allow_remote_llm" not in settings
+    assert "solana_rpc_url" not in settings
+
+
+def test_demo_and_manual_members_are_rejected_before_jobs_start(app):
+    client = app.test_client()
+    for request in ({"mode": "demo"}, {"members": [{"name": "Manual"}]}):
+        assert client.post("/api/runs", json=request).status_code == 400
+    assert not app.extensions["audit_jobs"].all()
+
+
+def test_key_is_required_before_starting_remote_run(app):
+    client = app.test_client()
+    assert (
+        client.post("/api/runs", json={"context": "Use the input"}).status_code == 400
+    )
+    assert not app.extensions["audit_jobs"].all()
+
+
+def test_model_discovery_returns_ids_without_credentials(app, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    discover = AsyncMock(return_value=[{"id": "planner"}, {"id": "worker"}])
+    monkeypatch.setattr("mirofish_audit.testing_app.discover_models", discover)
+    client = app.test_client()
+    client.post("/api/settings", json={"llm_api_key": "fixture-key"})
+    response = client.post("/api/models", json={})
+    assert response.json == {"models": [{"id": "planner"}, {"id": "worker"}]}
+    assert b"fixture-key" not in response.data
+    assert discover.await_count == 1
+
+
+def test_recorded_spawn_and_final_output_are_inspectable_before_member_actions(app):
+    root = app.extensions["audit_settings"].workspace
+    directory = root / ".local/test-app/runs/orchestrated"
+    store = AuditStore(directory / "audit/audit.sqlite3")
+    run = store.create_run("orchestrated", "fixture-genesis", "fixture-signer")
+    store.append(
+        run,
+        "run_start",
+        platform="swarm",
+        context={"task": "original"},
+        mode="model",
+        agents=[
+            {
+                "agent_id": -1,
+                "name": "Orchestrator",
+                "persona": "Plan and combine",
+                "role": "orchestrator",
+            }
+        ],
+        orchestrator_model="planner",
+        swarm_model="worker",
+    )
+    planning = store.append(
+        run,
+        "decision",
+        platform="swarm",
+        agent_id=-1,
+        role="orchestrator",
+        action="SPAWN_SWARM",
+        round_num=0,
+        output={"members": ["Specialist"]},
+    )
+    store.append(
+        run,
+        "swarm_spawn",
+        platform="swarm",
+        agent_id=-1,
+        decision_id=planning["event_id"],
+        success=True,
+        agents=[
+            {
+                "agent_id": 0,
+                "name": "Specialist",
+                "persona": "Original instructions",
+                "context": False,
+                "role": "member",
+            }
+        ],
+        total_rounds=2,
+    )
+    store.append(
+        run,
+        "decision",
+        platform="swarm",
+        agent_id=-1,
+        role="orchestrator",
+        action="SYNTHESIZE",
+        round_num=3,
+        output=False,
+    )
+    (directory / "scenario.json").write_text(
+        json.dumps(
+            {
+                "members": [{"agent_id": 0, "name": "Changed", "persona": "Changed"}],
+                "orchestrator_model": "wrong",
+                "swarm_model": "wrong",
+                "final_output": True,
+            }
+        )
+    )
+    detail = app.test_client().get(f"/api/runs/{run}").json
+    assert detail["run"]["member_count"] == 1
+    assert detail["run"]["total_rounds"] == 2
+    assert detail["run"]["orchestrator_model"] == "planner"
+    assert detail["run"]["swarm_model"] == "worker"
+    assert detail["run"]["final_output"] is False
+    members = {m["agent_id"]: m for m in detail["members"]}
+    assert members[0]["persona"] == "Original instructions"
+    assert members[0]["context"] is False
+    assert members[0]["persona_source"] == "swarm_spawn"
+    assert members[-1]["role"] == "orchestrator"
+    assert members[-1]["outcome_count"] == 1
+    history = app.test_client().get(f"/api/runs/{run}/decisions?agent_id=-1").json
+    assert history["decisions"][0]["outcomes"][0]["kind"] == "swarm_spawn"
+    assert (
+        app.test_client().get(f"/api/runs/{run}/decisions?agent_id=-1").json["total"]
+        == 2
+    )
+    store.close()
+
+
+def test_old_synthetic_runs_and_jobs_are_not_exposed(app):
+    root = app.extensions["audit_settings"].workspace
+    store = AuditStore(root / ".local/test-app/runs/old-fixture/audit/audit.sqlite3")
+    run = store.create_run("old-fixture", "fixture-genesis", "fixture-signer")
+    store.append(run, "run_start", platform="swarm", mode="demo")
+    client = app.test_client()
+    assert client.get("/api/runs").json["runs"] == []
+    assert client.get(f"/api/runs/{run}").status_code == 404
+    assert store.status(run)["records"] == 1
     store.close()

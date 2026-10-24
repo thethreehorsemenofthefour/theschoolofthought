@@ -17,36 +17,27 @@ from dotenv import dotenv_values
 from flask import Flask, Response, jsonify, request, stream_with_context
 from werkzeug.exceptions import HTTPException
 
+from .model_config import (
+    GEMINI_BASE_URL,
+    discover_models,
+    loopback_url,
+    provider_connection,
+    resolve_models,
+)
 from .read import graph_stream
 from .records import canonical, utc_now
 from .solana import PROJECT_ROOT, AuditConfig, SolanaClient, verify_event
 from .store import AuditStore
 
-GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-LOCAL_BASE_URL = "http://127.0.0.1:11434/v1"
-ACTIVE_STATES = {"queued", "running", "waiting_for_finality", "stopping"}
-
-
-def loopback_url(value):
-    parsed = urlparse(value)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return False
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        return False
-    if parsed.hostname == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(parsed.hostname).is_loopback
-    except ValueError:
-        return False
-
-
-def project_path(value, workspace):
-    path = Path(value)
-    path = (path if path.is_absolute() else workspace / path).resolve()
-    if not path.is_relative_to(workspace.resolve()):
-        raise ValueError("The signer path must stay inside this repository")
-    return path
+ACTIVE_STATES = {
+    "queued",
+    "preparing",
+    "planning",
+    "running",
+    "waiting_for_finality",
+    "synthesizing",
+    "stopping",
+}
 
 
 def write_private(path, value):
@@ -82,11 +73,13 @@ class Settings:
             values = {
                 "provider": provider,
                 "llm_base_url": base_url,
-                "llm_model": environment.get("LLM_MODEL_NAME") or "",
+                "orchestrator_model": environment.get("ORCHESTRATOR_MODEL_NAME")
+                or environment.get("LLM_MODEL_NAME")
+                or "",
+                "swarm_model": environment.get("SWARM_MODEL_NAME")
+                or environment.get("LLM_MODEL_NAME")
+                or "",
                 "llm_api_key": environment.get("LLM_API_KEY") or "",
-                "solana_rpc_url": "http://127.0.0.1:8899",
-                "solana_keypair_path": ".local/solana/payer.json",
-                "allow_remote_llm": False,
             }
             if self.path.exists():
                 try:
@@ -98,6 +91,9 @@ class Settings:
                 if not isinstance(saved, dict):
                     raise ValueError("Saved settings must be an object")
                 values.update({key: saved[key] for key in values if key in saved})
+                for role in ("orchestrator_model", "swarm_model"):
+                    if role not in saved and saved.get("llm_model"):
+                        values[role] = saved["llm_model"]
             return values
 
     @staticmethod
@@ -109,14 +105,25 @@ class Settings:
 
     def save(self, body):
         with self.lock:
+            allowed = {
+                "provider",
+                "llm_base_url",
+                "orchestrator_model",
+                "swarm_model",
+                "llm_api_key",
+                "clear_llm_api_key",
+            }
+            if set(body) - allowed:
+                raise ValueError(
+                    "Unsupported settings: " + ", ".join(sorted(set(body) - allowed))
+                )
             previous = self.read()
             values = dict(previous)
             for key in (
                 "provider",
                 "llm_base_url",
-                "llm_model",
-                "solana_rpc_url",
-                "solana_keypair_path",
+                "orchestrator_model",
+                "swarm_model",
             ):
                 if key in body:
                     if not isinstance(body[key], str) or len(body[key]) > 2048:
@@ -124,39 +131,6 @@ class Settings:
                             f"{key} must be text of at most 2048 characters"
                         )
                     values[key] = body[key].strip()
-            if "allow_remote_llm" in body:
-                if not isinstance(body["allow_remote_llm"], bool):
-                    raise ValueError("allow_remote_llm must be a boolean")
-                values["allow_remote_llm"] = body["allow_remote_llm"]
-            if values["provider"] not in {"gemini", "openai-compatible", "local"}:
-                raise ValueError("Choose Gemini, OpenAI-compatible, or local")
-            url = urlparse(values["llm_base_url"])
-            if (
-                url.scheme not in {"http", "https"}
-                or not url.hostname
-                or url.username
-                or url.password
-                or url.query
-                or url.fragment
-            ):
-                raise ValueError(
-                    "Model base URL must be HTTP(S), without embedded credentials or query parameters"
-                )
-            if values["provider"] == "gemini" and values["llm_base_url"].rstrip(
-                "/"
-            ) != GEMINI_BASE_URL.rstrip("/"):
-                raise ValueError(
-                    "Gemini uses its OpenAI-compatible endpoint; select another provider for a custom URL"
-                )
-            if values["provider"] == "local" and not loopback_url(
-                values["llm_base_url"]
-            ):
-                raise ValueError("Local models must use a loopback URL")
-            if not loopback_url(values["solana_rpc_url"]):
-                raise ValueError(
-                    "The test suite uses a self-hosted loopback Solana RPC"
-                )
-            project_path(values["solana_keypair_path"], self.workspace)
             supplied_key = body.get("llm_api_key", "")
             if not isinstance(supplied_key, str) or len(supplied_key) > 8192:
                 raise ValueError("The API key must be text of at most 8192 characters")
@@ -166,19 +140,21 @@ class Settings:
             values["llm_api_key"] = supplied_key.strip() or (
                 "" if scope_changed else previous["llm_api_key"]
             )
+            if scope_changed:
+                for role in ("orchestrator_model", "swarm_model"):
+                    if role not in body:
+                        values[role] = ""
             if body.get("clear_llm_api_key") is True:
                 values["llm_api_key"] = ""
+            # Saving an empty key is allowed; starting a remote run requires one.
+            provider_connection(
+                {**values, "llm_api_key": values["llm_api_key"] or "validation-only"}
+            )
             write_private(self.path, values)
             return self.public(values)
 
     def solana_config(self, values=None):
-        values = values or self.read()
-        if not loopback_url(values["solana_rpc_url"]):
-            raise ValueError("Solana RPC must be self-hosted on loopback")
-        return AuditConfig(
-            rpc_url=values["solana_rpc_url"],
-            keypair_path=project_path(values["solana_keypair_path"], self.workspace),
-        )
+        return AuditConfig(keypair_path=self.workspace / ".local/solana/payer.json")
 
 
 def context_title(context):
@@ -189,54 +165,20 @@ def context_title(context):
 
 
 def validate_options(body, settings):
-    mode = body.get("mode", "demo")
-    if mode not in {"demo", "model"}:
-        raise ValueError("Mode must be demo or model")
+    if set(body) - {"context", "rounds"}:
+        raise ValueError(
+            "Provide context; members and steps are created by the orchestrator"
+        )
     context = body.get("context", {})
     canonical(context)
-    rounds = body.get("rounds", 3)
-    if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
-        raise ValueError("Steps must be a positive integer")
-    members = body.get(
-        "members",
-        [
-            {"name": "Alex", "persona": "Propose an approach."},
-            {"name": "Blair", "persona": "Check assumptions and identify gaps."},
-            {"name": "Casey", "persona": "Combine useful findings into a next step."},
-        ],
-    )
-    if not isinstance(members, list) or not members:
-        raise ValueError("Provide at least one member")
-    clean_members = []
-    for member in members:
-        if not isinstance(member, dict):
-            raise TypeError("Each member must be an object")
-        name, persona = member.get("name"), member.get("persona", "")
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("Each member needs a name")
-        if not isinstance(persona, str):
-            raise TypeError("Member instructions must be text")
-        member_context = member.get("context")
-        canonical(member_context)
-        clean_members.append(
-            {"name": name.strip(), "persona": persona, "context": member_context}
-        )
-    if mode == "model":
-        if not settings["llm_model"]:
-            raise ValueError("Enter your model ID in settings")
-        if (
-            not loopback_url(settings["llm_base_url"])
-            and not settings["allow_remote_llm"]
-        ):
-            raise ValueError("Enable external model access in settings")
-        if not loopback_url(settings["llm_base_url"]) and not settings["llm_api_key"]:
-            raise ValueError("Enter your provider API key in settings")
-    return {
-        "mode": mode,
-        "context": context,
-        "rounds": rounds,
-        "members": clean_members,
-    }
+    options = {"context": context}
+    if "rounds" in body:
+        rounds = body["rounds"]
+        if isinstance(rounds, bool) or not isinstance(rounds, int) or rounds < 1:
+            raise ValueError("Steps must be a positive integer")
+        options["rounds"] = rounds
+    provider_connection(settings)
+    return options
 
 
 class BusyError(RuntimeError):
@@ -250,6 +192,8 @@ class Jobs:
         for path in (data_dir / "jobs").glob("*.json"):
             try:
                 job = json.loads(path.read_text())
+                if job.get("mode") == "demo":
+                    continue
                 if job["status"] in ACTIVE_STATES:
                     job.update(
                         status="interrupted",
@@ -296,12 +240,11 @@ class Jobs:
                 "id": identity,
                 "status": "queued",
                 "round": 0,
-                "total_rounds": options["rounds"],
+                "total_rounds": options.get("rounds"),
                 "created_at": utc_now(),
                 "topic": context_title(options["context"]),
-                "mode": options["mode"],
                 "simulation_id": directory.name,
-                "message": "Starting local test",
+                "message": "Preparing local Solana",
             }
             self.update(identity, {})
             threading.Thread(
@@ -330,13 +273,50 @@ class Jobs:
                         "run_id",
                         "message",
                         "model_calls",
+                        "member_count",
+                        "orchestrator_model",
+                        "swarm_model",
                     )
                     if key in values
                 }
                 self.update(identity, allowed)
 
-            self.update(identity, {"status": "running"})
-            result = asyncio.run(engine(directory, options, settings, progress, stop))
+            async def execute():
+                from .local_solana import ensure_local_solana
+                from .testing_runs import _interruptible
+
+                cancelled = asyncio.Event()
+
+                async def watch_stop():
+                    while not stop.is_set():
+                        await asyncio.sleep(0.1)
+                    cancelled.set()
+
+                watcher = asyncio.create_task(watch_stop())
+                try:
+                    self.update(identity, {"status": "preparing"})
+                    config = await ensure_local_solana(
+                        workspace=self.settings.workspace, stop=stop
+                    )
+                    resolved = await _interruptible(resolve_models(settings), cancelled)
+                    self.update(
+                        identity,
+                        {
+                            key: resolved[key]
+                            for key in ("orchestrator_model", "swarm_model")
+                        },
+                    )
+                    resolved.update(
+                        solana_rpc_url=config.rpc_url,
+                        solana_keypair_path=str(config.keypair_path),
+                        expected_genesis_hash=config.expected_genesis_hash,
+                    )
+                    return await engine(directory, options, resolved, progress, stop)
+                finally:
+                    watcher.cancel()
+                    await asyncio.gather(watcher, return_exceptions=True)
+
+            result = asyncio.run(execute())
             self.update(
                 identity,
                 {
@@ -407,8 +387,14 @@ class Catalog:
                                 "SELECT * FROM runs ORDER BY created_at DESC"
                             )
                         ]
-                    for run in rows:
-                        found.append((path.parent.parent, run))
+                        for run in rows:
+                            start = db.execute(
+                                "SELECT payload FROM events WHERE run_id=? AND kind='run_start' ORDER BY sequence LIMIT 1",
+                                (run["run_id"],),
+                            ).fetchone()
+                            if start and json.loads(start[0]).get("mode") == "demo":
+                                continue
+                            found.append((path.parent.parent, run))
                 finally:
                     store.close()
         return sorted(found, key=lambda item: item[1]["created_at"], reverse=True)
@@ -440,20 +426,33 @@ def member_details(store, run_id, info):
             (run_id,),
         ).fetchone()
         start = json.loads(start_row[0]) if start_row else {}
+        spawns = [
+            json.loads(row[0])
+            for row in db.execute(
+                "SELECT payload FROM events WHERE run_id=? AND kind='swarm_spawn' ORDER BY sequence",
+                (run_id,),
+            )
+        ]
         rows = db.execute(
             """SELECT platform,agent_id,SUM(kind='decision') AS decision_count,
-            SUM(kind IN ('outcome','outcome_unknown')) AS outcome_count,
+            SUM(kind IN ('outcome','outcome_unknown','swarm_spawn')) AS outcome_count,
             SUM(kind='outcome_unknown') AS unknown_outcome_count,
             SUM(json_extract(payload,'$.success')=0) AS failure_count,
             MAX(json_extract(payload,'$.entity_uuid')) AS entity_uuid
             FROM events WHERE run_id=? AND agent_id IS NOT NULL GROUP BY platform,agent_id""",
             (run_id,),
         ).fetchall()
-    declared = {
-        entry.get("agent_id", index): entry
-        for index, entry in enumerate(start.get("agents", []))
-        if isinstance(entry, dict)
-    }
+    declared, sources = {}, {}
+    for declaration in [start, *spawns]:
+        for index, entry in enumerate(declaration.get("agents", [])):
+            if isinstance(entry, dict):
+                actor_id = entry.get("agent_id", index)
+                declared[actor_id] = entry
+                sources[actor_id] = (
+                    "swarm_spawn"
+                    if declaration.get("kind") == "swarm_spawn"
+                    else "run_start"
+                )
     configured = {
         entry.get("agent_id", index): entry
         for index, entry in enumerate(
@@ -476,7 +475,8 @@ def member_details(store, run_id, info):
             if "persona" in actor
             else fallback.get("persona", ""),
             context=actor["context"] if "context" in actor else fallback.get("context"),
-            persona_source="run_start"
+            role=actor.get("role", "member"),
+            persona_source=sources.get(row["agent_id"], "run_start")
             if "persona" in actor
             else "current_configuration"
             if "persona" in fallback
@@ -498,7 +498,8 @@ def member_details(store, run_id, info):
                     "name": actor.get("name") or f"Agent {actor_id}",
                     "persona": actor.get("persona", ""),
                     "context": actor.get("context"),
-                    "persona_source": "run_start"
+                    "role": actor.get("role", "member"),
+                    "persona_source": sources[actor_id]
                     if "persona" in actor
                     else "unavailable",
                     "entity_uuid": actor.get("entity_uuid"),
@@ -520,14 +521,27 @@ def run_summary(directory, run, store=None, *, include_context=False):
         data = store.status(run["run_id"])
         with store.connect() as db:
             member_count = db.execute(
-                "SELECT COUNT(DISTINCT platform || ':' || agent_id) FROM events WHERE run_id=? AND agent_id IS NOT NULL",
+                "SELECT COUNT(DISTINCT platform || ':' || agent_id) FROM events WHERE run_id=? AND agent_id >= 0",
                 (run["run_id"],),
             ).fetchone()[0]
             start_row = db.execute(
                 "SELECT payload FROM events WHERE run_id=? AND kind='run_start' ORDER BY sequence LIMIT 1",
                 (run["run_id"],),
             ).fetchone()
+            spawn_row = db.execute(
+                "SELECT payload FROM events WHERE run_id=? AND kind='swarm_spawn' ORDER BY sequence DESC LIMIT 1",
+                (run["run_id"],),
+            ).fetchone()
+            final_row = (
+                db.execute(
+                    "SELECT payload FROM events WHERE run_id=? AND kind='decision' AND agent_id=-1 AND json_extract(payload,'$.action')='SYNTHESIZE' ORDER BY sequence DESC LIMIT 1",
+                    (run["run_id"],),
+                ).fetchone()
+                if include_context
+                else None
+            )
         recorded = json.loads(start_row[0]) if start_row else {}
+        spawn = json.loads(spawn_row[0]) if spawn_row else {}
         info = (
             metadata(directory)
             if "context" not in recorded or "mode" not in recorded
@@ -547,10 +561,18 @@ def run_summary(directory, run, store=None, *, include_context=False):
             data,
             topic=context_title(context),
             mode=recorded.get("mode", info.get("mode", "imported")),
-            member_count=member_count,
+            member_count=len(spawn["agents"]) if "agents" in spawn else member_count,
+            total_rounds=spawn.get("total_rounds", recorded.get("total_rounds")),
+            orchestrator_model=recorded.get("orchestrator_model"),
+            swarm_model=recorded.get("swarm_model"),
         )
         if include_context:
             result["context"] = context
+            if final_row:
+                final = json.loads(final_row[0])
+                if "output" in final:
+                    result["final_output"] = final["output"]
+                    result["final_decision_id"] = final["event_id"]
         return result
     finally:
         if own_store:
@@ -637,12 +659,20 @@ def create_app(*, workspace=PROJECT_ROOT, data_dir=None, run_roots=None, engine=
     def save_settings():
         return jsonify(settings=settings.save(body()))
 
+    @app.post("/api/models")
+    def list_models():
+        body()
+        return jsonify(models=asyncio.run(discover_models(settings.read())))
+
     @app.post("/api/solana/check")
     def check_solana():
         body()
 
         async def check():
-            client = SolanaClient(settings.solana_config())
+            from .local_solana import ensure_local_solana
+
+            config = await ensure_local_solana(workspace=workspace)
+            client = SolanaClient(config)
             try:
                 genesis, signer = await client.preflight()
                 balance = await client.rpc(
@@ -737,7 +767,7 @@ def create_app(*, workspace=PROJECT_ROOT, data_dir=None, run_roots=None, engine=
                 if outcome_map:
                     placeholders = ",".join("?" for _ in outcome_map)
                     for row in db.execute(
-                        f"SELECT payload FROM events WHERE run_id=? AND kind IN ('outcome','outcome_unknown') AND json_extract(payload,'$.decision_id') IN ({placeholders}) ORDER BY sequence",
+                        f"SELECT payload FROM events WHERE run_id=? AND kind IN ('outcome','outcome_unknown','swarm_spawn') AND json_extract(payload,'$.decision_id') IN ({placeholders}) ORDER BY sequence",
                         [run_id, *outcome_map],
                     ):
                         event = json.loads(row[0])

@@ -148,6 +148,18 @@ audit trail. It is updated with each implementation milestone.
   its local faucet. The launcher and run worker share this setup; it pins ledger,
   validator, and signer identity and prevents concurrent duplicate startup.
   Runtime setup never downloads software or contacts an external Solana service.
+- Removed executable demo mode and manual team creation. A model orchestrator
+  now chooses members, instructions, contexts, and steps from the input, then
+  synthesizes their outputs. Independent model IDs are recorded for both roles.
+- Anchor the orchestration plan and actual spawn before members run, retain
+  spawned identities in graph exports immediately, and finalize the final
+  synthesis and manifest before completion. Planner outcomes include the actual
+  spawn record. Historical synthetic runs are hidden without deleting history.
+- Simplified the UI to context and Start, with separate model selectors and a
+  final result. Settings no longer require Solana configuration or a separate
+  hosted-model checkbox. Run details use immutable plan/spawn/result records.
+- Provider errors, including depleted credits, are surfaced without exporting
+  raw provider exceptions or credentials.
 
 ## File inventory relative to the baseline
 
@@ -182,6 +194,12 @@ skills directory as an explicit exception; they are not app runtime dependencies
 
 These are observed results; pending work is not described as successful.
 
+- Orchestration changes: **280 passed, 4 skipped**. An in-memory mutation removing
+  the model-only/manual-member guard caused three regression cases to fail.
+- Live Gemini model discovery authenticated successfully. Generation attempts
+  exposed a model-name compatibility issue and then HTTP 402 for depleted
+  provider credits; a complete hosted-model run is not claimed. Failed requests
+  retained finalized capture-error records on the self-hosted validator.
 - Complete standard suite after the testing-app addition: **235 passed, 4 skipped**.
   The skipped native cases have separate self-hosted validation below.
 - Generic browser demo: three members over three steps produced nine decisions

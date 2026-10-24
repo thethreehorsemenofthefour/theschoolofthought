@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   settings: null, runs: [], jobs: [], runId: "", run: null, members: [], memberKey: "",
   decisions: [], total: 0, cursor: 0, index: 0, graph: null, version: 0,
-  refreshing: false, loadingDecisions: false, verificationId: "",
+  refreshing: false, loadingDecisions: false, verificationId: "", followJobId: "",
 };
 const terminalJobs = new Set(["completed", "failed", "stopped", "cancelled", "interrupted"]);
 
@@ -62,61 +62,13 @@ function fillList(container, items, empty = "None recorded.") {
   for (const item of Array.isArray(items) && items.length ? items : [empty]) container.append(element("li", item));
 }
 
-function addMemberEditor(name = "", persona = "", context = "") {
-  const row = element("div", null, "member-editor-row");
-  const nameLabel = element("label", "Name");
-  const nameInput = document.createElement("input");
-  nameInput.className = "editor-name";
-  nameInput.value = name;
-  nameInput.required = true;
-  nameLabel.append(nameInput);
-  const personaLabel = element("label", "Instructions");
-  const personaInput = document.createElement("textarea");
-  personaInput.className = "editor-persona";
-  personaInput.value = persona;
-  personaInput.rows = 2;
-  personaLabel.append(personaInput);
-  const contextLabel = element("label", "Context (optional)");
-  const contextInput = document.createElement("textarea");
-  contextInput.className = "editor-context";
-  contextInput.value = context;
-  contextInput.rows = 2;
-  contextLabel.append(contextInput);
-  const remove = element("button", "Remove");
-  remove.type = "button";
-  remove.addEventListener("click", () => {
-    if ($("member-editor").children.length === 1) { showNotice("At least one member is required.", true); return; }
-    row.remove();
-    updateMemberEditor();
-  });
-  row.append(nameLabel, personaLabel, contextLabel, remove);
-  $("member-editor").append(row);
-  updateMemberEditor();
-}
-
-function updateMemberEditor() {
-  updateUsageEstimate();
-}
-
-function updateUsageEstimate() {
-  const members = $("member-editor").children.length;
-  const rounds = Number($("run-rounds").value);
-  $("model-usage-estimate").textContent = $("run-mode").value === "demo"
-    ? "Demo · 0 model calls"
-    : Number.isInteger(rounds) && rounds >= 1
-      ? `${members * rounds} model calls`
-      : "";
-}
-
 function renderSettings(settings) {
   state.settings = settings;
   $("provider").value = settings.provider || "gemini";
-  $("llm-model").value = settings.llm_model || "";
+  $("orchestrator-model").value = settings.orchestrator_model || "";
+  $("swarm-model").value = settings.swarm_model || "";
   $("llm-base-url").value = settings.llm_base_url || "";
   $("llm-api-key").value = "";
-  $("allow-remote").checked = Boolean(settings.allow_remote_llm);
-  $("solana-rpc-url").value = settings.solana_rpc_url || "http://127.0.0.1:8899";
-  $("solana-keypair-path").value = settings.solana_keypair_path || ".local/solana/payer.json";
   $("key-status").textContent = settings.llm_api_key_set ? "Key saved." : "No saved key.";
 }
 
@@ -128,7 +80,9 @@ function renderJobs() {
     const card = element("div", null, "job");
     const heading = element("strong", `${job.id.slice(0, 12)} · ${job.status}`);
     card.append(heading);
-    if (job.round !== undefined) card.append(element("p", `Step ${job.round} / ${job.total_rounds ?? "?"}`));
+    if (job.total_rounds) card.append(element("p", `Step ${job.round ?? 0} / ${job.total_rounds}`));
+    if (job.member_count !== undefined) card.append(element("p", `${job.member_count} swarm members`));
+    if (job.model_calls !== undefined) card.append(element("p", `${job.model_calls} model calls`));
     if (job.message) card.append(element("p", job.message));
     if (job.error) card.append(element("p", job.error));
     const actions = element("div", null, "actions");
@@ -160,7 +114,7 @@ function renderRunOptions() {
   select.replaceChildren(new Option("Choose a run", ""));
   for (const run of state.runs) {
     const name = runLabel(run);
-    select.add(new Option(`${name} · ${run.mode || "imported"} · ${run.status} · ${run.run_id.slice(0, 8)}`, run.run_id));
+    select.add(new Option(`${name} · ${run.status} · ${run.run_id.slice(0, 8)}`, run.run_id));
   }
   select.value = state.runId;
   $("runs-empty").hidden = state.runs.length > 0;
@@ -175,7 +129,11 @@ async function refreshRuns({ chooseInitial = false } = {}) {
     state.jobs = data.jobs || [];
     renderRunOptions();
     renderJobs();
-    if (chooseInitial && !state.runId && state.runs.length) await chooseRun(state.runs[0].run_id);
+    const followed = state.jobs.find((job) => job.id === state.followJobId);
+    if (followed?.run_id) {
+      state.followJobId = "";
+      await chooseRun(followed.run_id);
+    } else if (chooseInitial && !state.runId && state.runs.length) await chooseRun(state.runs[0].run_id);
     else if (state.runId) await refreshSelectedRun();
   } finally { state.refreshing = false; }
 }
@@ -217,10 +175,14 @@ async function refreshSelectedRun({ force = false } = {}) {
   state.members = data.members || [];
   $("run-overview").hidden = false;
   $("download-graph").href = runUrl("/graph?download=1");
-  $("run-description").textContent = `${state.run.mode === "demo" ? "Demo (fixture data)" : state.run.mode === "model" ? "Model run" : "Imported run"} · ${state.run.status} · ${state.run.finalized_records ?? 0}/${state.run.records ?? 0} finalized`;
+  $("run-description").textContent = `${state.run.status} · ${state.run.finalized_records ?? 0}/${state.run.records ?? 0} finalized`;
+  $("final-result").hidden = !Object.hasOwn(state.run, "final_output");
+  $("final-output").textContent = Object.hasOwn(state.run, "final_output") ? displayValue(state.run.final_output) : "";
   $("run-context-display").textContent = displayValue(runContext(state.run));
   fillMetadata($("run-metadata"), [
     ["Run ID", state.run.run_id || state.runId], ["Status", state.run.status],
+    ["Orchestrator model", state.run.orchestrator_model], ["Swarm model", state.run.swarm_model],
+    ["Swarm members", state.run.member_count], ["Planned steps", state.run.total_rounds],
     ["Recorded events", state.run.records], ["Finalized events", state.run.finalized_records],
     ["Pending events", state.run.pending_records], ["Created", state.run.created_at],
     ["Cluster genesis", state.run.genesis_hash], ["Run signer", state.run.signer], ["Error", state.run.error],
@@ -244,6 +206,7 @@ async function refreshSelectedRun({ force = false } = {}) {
 function renderMember() {
   const member = selectedMember();
   fillMetadata($("member-details"), member ? [
+    ["Role", member.role], ["Model", member.model],
     ["Instructions", member.persona || "None"],
     ["Context", Object.hasOwn(member, "context") ? displayValue(member.context) : null],
     ["Decisions", member.decision_count ?? 0], ["Outcomes", member.outcome_count ?? 0],
@@ -313,9 +276,9 @@ function renderDecision() {
   $("decision-content").hidden = !decision;
   $("decision-empty").textContent = state.memberKey ? "No decisions yet." : "Choose a member.";
   if (!decision) { highlightGraph(); return; }
-  $("decision-title").textContent = `Step ${decision.round_num ?? "?"}`;
+  $("decision-title").textContent = decision.action === "SPAWN_SWARM" ? "Create swarm" : decision.action === "SYNTHESIZE" ? "Combine results" : `Step ${decision.round_num ?? "?"}`;
   fillMetadata($("decision-metadata"), [
-    ["Timestamp", decision.timestamp], ["Sequence", decision.sequence],
+    ["Timestamp", decision.timestamp], ["Sequence", decision.sequence], ["Model", decision.model],
   ]);
   $("decision-input-context").textContent = Object.hasOwn(decision, "input_context")
     ? displayValue(decision.input_context) : "Not recorded.";
@@ -435,12 +398,30 @@ function highlightGraph() {
   }
 }
 
+async function refreshModels() {
+  $("refresh-models").disabled = true;
+  $("model-options").replaceChildren();
+  $("model-status").hidden = false;
+  $("model-status").textContent = "Loading models…";
+  try {
+    const data = await api("/api/models", { method: "POST", body: {} });
+    for (const model of data.models || []) $("model-options").append(new Option(model.id, model.id));
+    $("model-status").textContent = data.models?.length ? `${data.models.length} models available.` : "No models returned. Enter a model ID.";
+  } catch (error) { $("model-status").textContent = errorMessage(error); }
+  finally { $("refresh-models").disabled = false; }
+}
+
 $("provider").addEventListener("change", () => {
   const provider = $("provider").value;
   if (provider === "gemini") $("llm-base-url").value = "https://generativelanguage.googleapis.com/v1beta/openai/";
   else if (provider === "local") $("llm-base-url").value = "http://127.0.0.1:11434/v1";
+  else $("llm-base-url").value = "";
   $("llm-api-key").value = "";
-  $("key-status").textContent = "Enter a key for this provider, or leave blank for a local server.";
+  $("orchestrator-model").value = "";
+  $("swarm-model").value = "";
+  $("model-options").replaceChildren();
+  $("model-status").hidden = true;
+  $("key-status").textContent = "Save settings for this provider.";
 });
 
 $("settings-form").addEventListener("submit", async (event) => {
@@ -449,14 +430,24 @@ $("settings-form").addEventListener("submit", async (event) => {
   if (button) button.disabled = true;
   try {
     const data = await api("/api/settings", { method: "POST", body: {
-      provider: $("provider").value, llm_base_url: $("llm-base-url").value.trim(), llm_model: $("llm-model").value.trim(),
-      llm_api_key: $("llm-api-key").value, allow_remote_llm: $("allow-remote").checked,
-      solana_rpc_url: $("solana-rpc-url").value.trim(), solana_keypair_path: $("solana-keypair-path").value.trim(),
+      provider: $("provider").value, llm_base_url: $("llm-base-url").value.trim(),
+      orchestrator_model: $("orchestrator-model").value.trim(), swarm_model: $("swarm-model").value.trim(),
+      llm_api_key: $("llm-api-key").value,
     } });
     renderSettings(data.settings);
     showNotice("Settings saved.");
+    if (data.settings.llm_api_key_set || data.settings.provider === "local") await refreshModels();
   } catch (error) { showNotice(errorMessage(error), true); }
   finally { if (button) button.disabled = false; }
+});
+
+$("refresh-models").addEventListener("click", () => {
+  if ($("provider").value !== state.settings?.provider || $("llm-base-url").value.trim() !== state.settings?.llm_base_url || $("llm-api-key").value) {
+    $("model-status").hidden = false;
+    $("model-status").textContent = "Save settings before refreshing models.";
+    return;
+  }
+  refreshModels();
 });
 
 $("check-solana").addEventListener("click", async () => {
@@ -474,24 +465,16 @@ $("run-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   $("start-run").disabled = true;
   try {
-    const members = [...$("member-editor").children].map((row) => {
-      const member = { name: row.querySelector(".editor-name").value.trim(), persona: row.querySelector(".editor-persona").value };
-      const context = row.querySelector(".editor-context").value;
-      if (context !== "") member.context = contextValue(context);
-      return member;
-    });
     const data = await api("/api/runs", { method: "POST", body: {
-      mode: $("run-mode").value, context: contextValue($("run-context-input").value), rounds: Number($("run-rounds").value), members,
+      context: contextValue($("run-context-input").value),
     } });
+    state.followJobId = data.job.id;
     showNotice(`Run queued: ${data.job.id.slice(0, 12)}.`);
     await refreshRuns();
   } catch (error) { showNotice(errorMessage(error), true); }
   finally { $("start-run").disabled = false; }
 });
 
-$("add-member").addEventListener("click", () => addMemberEditor());
-$("run-mode").addEventListener("change", updateUsageEstimate);
-$("run-rounds").addEventListener("input", updateUsageEstimate);
 $("refresh-runs").addEventListener("click", () => refreshRuns({ chooseInitial: true }).catch((error) => showNotice(errorMessage(error), true)));
 $("run-select").addEventListener("change", (event) => chooseRun(event.target.value).catch((error) => showNotice(errorMessage(error), true)));
 $("member-select").addEventListener("change", (event) => chooseMember(event.target.value).catch((error) => showNotice(errorMessage(error), true)));
@@ -523,10 +506,10 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function initialize() {
-  addMemberEditor("Alex", "Consider practical options and explain your recommendation.");
-  addMemberEditor("Blair", "Challenge assumptions and identify risks.");
-  addMemberEditor("Casey", "Compare tradeoffs and remaining uncertainties.");
-  try { renderSettings((await api("/api/settings")).settings); }
+  try {
+    renderSettings((await api("/api/settings")).settings);
+    if (!state.settings.llm_api_key_set && state.settings.provider !== "local") $("settings-panel").open = true;
+  }
   catch (error) { showNotice(errorMessage(error), true); }
   try { await refreshRuns({ chooseInitial: true }); }
   catch (error) { showNotice(errorMessage(error), true); }

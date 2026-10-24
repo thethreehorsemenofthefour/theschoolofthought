@@ -5,218 +5,248 @@ from types import SimpleNamespace
 
 import pytest
 from mirofish_audit import testing_runs
-from mirofish_audit.records import CaptureError
+from mirofish_audit.records import CaptureError, graph_edges
 from mirofish_audit.store import AuditStore
 
+SUMMARY = {
+    "decision_summary": "Use the supplied information to complete the task",
+    "selection_reasons": ["This addresses the original input"],
+    "salient_observations": ["The input is available without domain conversion"],
+}
+SETTINGS = {
+    "provider": "local",
+    "llm_base_url": "http://127.0.0.1:11434/v1",
+    "orchestrator_model": "planner-model",
+    "swarm_model": "worker-model",
+}
 
-def options(mode="demo", rounds=3):
+
+def options(**values):
     return {
-        "mode": mode,
-        "context": {
-            "task": "Transform the supplied values",
-            "values": [1, False, None, {"name": "example"}],
-        },
-        "rounds": rounds,
-        "members": [
-            {
-                "name": "Alex",
-                "persona": "Extract useful structure",
-                "context": {"format": "table"},
-            },
-            {"name": "Blair", "persona": "Check the output", "context": ["checks", 2]},
-            {"name": "Casey", "persona": "Provide another useful result"},
-        ],
+        "context": {"task": "Compare arbitrary approaches", "inputs": [False, 0, None]},
+        **values,
     }
+
+
+class Model:
+    def __init__(self, members=3, rounds=2):
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+        self.requests = []
+        self.closed = False
+        self.plan = {
+            **SUMMARY,
+            "members": [
+                {
+                    "name": f"Specialist {index}",
+                    "persona": f"Investigate aspect {index}",
+                    "context": {"focus": index},
+                }
+                for index in range(members)
+            ],
+            "rounds": rounds,
+        }
+        self.fail_action = None
+        self.outputs = None
+        self.before_response = None
+
+    async def create(self, **kwargs):
+        self.requests.append(kwargs)
+        data = json.loads(kwargs["messages"][-1]["content"])
+        action = data.get("task")
+        if self.before_response:
+            await self.before_response(data)
+        if action == self.fail_action:
+            content = "invalid JSON"
+        elif action == "SPAWN_SWARM":
+            content = json.dumps(self.plan)
+        elif action == "SYNTHESIZE":
+            content = json.dumps(
+                {
+                    **SUMMARY,
+                    "output": {
+                        "answer": "Combined result",
+                        "outputs": len(data["input_context"]["prior_outputs"]),
+                    },
+                }
+            )
+        else:
+            output = (
+                self.outputs[data["agent_id"]]
+                if self.outputs is not None
+                else {
+                    "input": data["input_context"]["context"],
+                    "member": data["name"],
+                    "step": data["step"],
+                }
+            )
+            content = json.dumps(
+                {
+                    **SUMMARY,
+                    "output": output,
+                    "action": "CUSTOM_TRANSFORM",
+                    "action_args": {"nested": [1, 2]},
+                }
+            )
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+        )
+
+    async def close(self):
+        self.closed = True
 
 
 @pytest.fixture
 def engine(network, monkeypatch, tmp_path):
     chain, client, _store, _run = network
+    model = Model()
     monkeypatch.setattr(testing_runs, "SolanaClient", lambda _config: client)
-    return chain, client, tmp_path / "swarm-test"
+    monkeypatch.setattr(
+        testing_runs, "create_model_client", lambda _settings: model, raising=False
+    )
+    return chain, client, tmp_path / "orchestrated-run", model
 
 
 @pytest.mark.asyncio
-async def test_demo_publishes_every_actor_each_round_and_preserves_profiles(engine):
-    chain, client, directory = engine
+async def test_orchestrator_spawns_members_uses_role_models_and_synthesizes_verified_result(
+    engine,
+):
+    chain, client, directory, model = engine
     updates = []
     result = await testing_runs.run_test(
-        directory, options(), {}, updates.append, threading.Event()
+        directory, options(), SETTINGS, updates.append, threading.Event()
     )
-    assert result["status"] == "completed"
-    assert result["model_calls"] == 0
-    assert result["pending_records"] == 0
+    assert result["status"] == "completed" and result["pending_records"] == 0
+    assert result["model_calls"] == len(model.requests) == 8
+    assert [request["model"] for request in model.requests] == [
+        "planner-model",
+        *(["worker-model"] * 6),
+        "planner-model",
+    ]
     store = AuditStore(directory / "audit/audit.sqlite3")
     records = list(store.iterate(result["run_id"]))
-    decisions = [record for record in records if record["kind"] == "decision"]
-    outcomes = [record for record in records if record["kind"] == "outcome"]
-    assert len(decisions) == len(outcomes) == 9
-    assert {record["action"] for record in decisions} == {"RESPOND"}
-    assert {record["platform"] for record in decisions} == {"swarm"}
-    assert all(record["summary_source"] == "fixture" for record in decisions)
-    assert all(
-        record["decision_id"] in {d["event_id"] for d in decisions}
-        for record in outcomes
+    start = next(record for record in records if record["kind"] == "run_start")
+    assert (
+        start["agents"][0]["agent_id"] == -1
+        and start["agents"][0]["role"] == "orchestrator"
     )
-    starts = [record for record in records if record["kind"] == "run_start"]
-    assert starts[0]["context"] == options()["context"]
-    assert [member["persona"] for member in starts[0]["agents"]] == [
-        m["persona"] for m in options()["members"]
+    assert start["context"] == options()["context"]
+    assert start["orchestrator_model"] == SETTINGS["orchestrator_model"]
+    assert start["swarm_model"] == SETTINGS["swarm_model"]
+    spawn = next(record for record in records if record["kind"] == "swarm_spawn")
+    assert [member["name"] for member in spawn["agents"]] == [
+        member["name"] for member in model.plan["members"]
     ]
-    scenario = json.loads((directory / "scenario.json").read_text())
-    assert scenario["run_id"] == result["run_id"]
-    assert len({m["entity_uuid"] for m in scenario["members"]}) == 3
-    outputs = json.loads((directory / "outputs.json").read_text())
-    assert len(outputs["outputs"]) == result["outputs"] == 9
-    assert outputs["context"] == options()["context"]
-    for record in decisions:
+    assert [member["agent_id"] for member in spawn["agents"]] == [0, 1, 2]
+    assert len({member["entity_uuid"] for member in spawn["agents"]}) == 3
+    decisions = [record for record in records if record["kind"] == "decision"]
+    assert len(decisions) == 8 and all(
+        record["summary_source"] == "model" for record in decisions
+    )
+    planner, final = decisions[0], decisions[-1]
+    assert planner["action"] == "SPAWN_SWARM" and final["action"] == "SYNTHESIZE"
+    assert spawn["decision_id"] == planner["event_id"]
+    members = [record for record in decisions if record["agent_id"] != -1]
+    assert final["context_parent_ids"] == [record["event_id"] for record in members]
+    assert final["output"] == {"answer": "Combined result", "outputs": 6}
+    for record in members:
         assert record["input_context"]["context"] == options()["context"]
         assert (
             len(record["input_context"]["prior_outputs"])
             == (record["round_num"] - 1) * 3
         )
         assert record["context_parent_ids"] == [
-            prior["event_id"] for prior in record["input_context"]["prior_outputs"]
+            row["event_id"] for row in record["input_context"]["prior_outputs"]
         ]
-        assert record["output"]["context"] == options()["context"]
-    assert not (directory / "social_state.json").exists()
-    assert sum(update["status"] == "waiting_for_finality" for update in updates) == 4
-    assert chain.transactions
+    scenario = json.loads((directory / "scenario.json").read_text())
+    assert scenario["members"] == spawn["agents"] and scenario["rounds"] == 2
+    assert json.loads((directory / "profiles.json").read_text()) == spawn["agents"]
+    outputs = json.loads((directory / "outputs.json").read_text())
+    assert len(outputs["outputs"]) == 6 and outputs["final_output"] == final["output"]
+    assert outputs["final_decision_id"] == final["event_id"]
+    assert result["final_output"] == final["output"]
+    assert {
+        edge["target"] for edge in graph_edges(spawn) if edge["type"] == "spawned"
+    } == {f"agent:{result['run_id']}:swarm:{index}" for index in range(3)}
+    assert chain.transactions and model.closed
+    assert updates[-1]["model_calls"] == 8
     store.close()
     await client.http.aclose()
 
 
-class Model:
-    def __init__(self, malformed=False):
-        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
-        self.requests = []
-        self.malformed = malformed
-
-    async def create(self, **kwargs):
-        self.requests.append(kwargs)
-        supplied = json.loads(kwargs["messages"][-1]["content"])
-        data = {
-            "output": {
-                "input": supplied["input_context"]["context"],
-                "member": supplied["name"],
-            },
-            "action": "CUSTOM_TRANSFORM",
-            "action_args": {"arbitrary": {"nested": [1, 2]}},
-            "decision_summary": "Return the requested structured result",
-            "selection_reasons": ["This result addresses the supplied context"],
-            "salient_observations": ["All earlier outputs were provided"],
-        }
-        content = "invalid JSON" if self.malformed else json.dumps(data)
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
-        )
-
-    async def close(self):
-        pass
-
-
 @pytest.mark.asyncio
-async def test_gemini_compatible_model_uses_one_request_per_actor_round_without_persisting_key(
-    engine, monkeypatch
-):
-    import openai
+async def test_spawn_is_finalized_before_any_member_is_called(engine, monkeypatch):
+    _chain, client, directory, model = engine
+    entered, release = asyncio.Event(), asyncio.Event()
+    flush = testing_runs.MemoPublisher.flush
+    checkpoints = 0
 
-    _chain, client, directory = engine
-    model = Model()
-    construction = []
+    async def held(self, stop):
+        nonlocal checkpoints
+        checkpoints += 1
+        if checkpoints == 1:
+            entered.set()
+            await release.wait()
+        await flush(self, stop)
 
-    def factory(**kwargs):
-        construction.append(kwargs)
-        return model
-
-    monkeypatch.setattr(openai, "AsyncOpenAI", factory)
-    secret = "unit-test-key-that-must-not-appear-in-artifacts"
-    settings = {
-        "provider": "gemini",
-        "llm_model": "user-model-id",
-        "llm_api_key": secret,
-        "allow_remote_llm": True,
-    }
-    result = await testing_runs.run_test(
-        directory, options("model", 2), settings, lambda _: None, threading.Event()
-    )
-    assert result["model_calls"] == len(model.requests) == 6
-    assert construction[0]["base_url"] == testing_runs.GEMINI_BASE_URL
-    assert construction[0]["api_key"] == secret
-    for file in directory.rglob("*"):
-        if file.is_file():
-            assert secret.encode() not in file.read_bytes()
-    for request in model.requests:
-        assert secret not in json.dumps(request)
-        assert "max_tokens" not in request and "max_completion_tokens" not in request
-        supplied = json.loads(request["messages"][-1]["content"])
-        assert supplied["input_context"]["context"] == options()["context"]
-        assert (
-            len(supplied["input_context"]["prior_outputs"])
-            == (supplied["step"] - 1) * 3
+    monkeypatch.setattr(testing_runs.MemoPublisher, "flush", held)
+    task = asyncio.create_task(
+        testing_runs.run_test(
+            directory, options(), SETTINGS, lambda _: None, threading.Event()
         )
-    await construction[0]["http_client"].aclose()
+    )
+    await asyncio.wait_for(entered.wait(), 1)
+    assert len(model.requests) == 1
+    assert (
+        json.loads(model.requests[0]["messages"][-1]["content"])["task"]
+        == "SPAWN_SWARM"
+    )
+    release.set()
+    result = await asyncio.wait_for(task, 2)
+    assert result["status"] == "completed" and checkpoints == 4
     await client.http.aclose()
 
 
 @pytest.mark.asyncio
-async def test_remote_model_requires_explicit_opt_in_before_any_rpc_or_model_call(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "phase,expected_requests",
+    [("SPAWN_SWARM", 1), ("MEMBER_DECISION", 4), ("SYNTHESIZE", 8)],
+)
+async def test_invalid_model_result_is_anchored_and_no_later_phase_runs(
+    engine, phase, expected_requests
 ):
-    def unexpected(_):
-        raise AssertionError("Must not initialize RPC before permission validation")
-
-    monkeypatch.setattr(testing_runs, "SolanaClient", unexpected)
-    with pytest.raises(ValueError, match="Enable remote model calls"):
+    _chain, client, directory, model = engine
+    model.fail_action = phase
+    with pytest.raises(CaptureError):
         await testing_runs.run_test(
-            tmp_path,
-            options("model"),
-            {"provider": "gemini", "llm_model": "user-model", "llm_api_key": "a-key"},
-            lambda _: None,
-            threading.Event(),
+            directory, options(), SETTINGS, lambda _: None, threading.Event()
         )
-
-
-@pytest.mark.asyncio
-async def test_invalid_model_response_is_recorded_and_stops_before_next_round(
-    engine, monkeypatch
-):
-    import openai
-
-    _chain, client, directory = engine
-    model = Model(malformed=True)
-    transports = []
-
-    def factory(**kwargs):
-        transports.append(kwargs["http_client"])
-        return model
-
-    monkeypatch.setattr(openai, "AsyncOpenAI", factory)
-    with pytest.raises(CaptureError, match="Round capture failed"):
-        await testing_runs.run_test(
-            directory,
-            options("model"),
-            {"provider": "local", "llm_model": "local-model"},
-            lambda _: None,
-            threading.Event(),
-        )
-    assert len(model.requests) == 3
+    assert len(model.requests) == expected_requests
     store = AuditStore(directory / "audit/audit.sqlite3")
     run = store.run()
     assert run["status"] == "capture_failed"
     records = list(store.iterate(run["run_id"]))
-    assert len([r for r in records if r["kind"] == "capture_error"]) == 3
-    assert not [r for r in records if r["kind"] == "decision"]
+    assert any(record["kind"] == "capture_error" for record in records)
     assert store.status(run["run_id"])["pending_records"] == 0
+    if phase == "SPAWN_SWARM":
+        assert not [
+            record
+            for record in records
+            if record["kind"] in ("swarm_spawn", "decision")
+        ]
+    if phase != "SYNTHESIZE":
+        assert not [
+            record for record in records if record.get("action") == "SYNTHESIZE"
+        ]
+    assert model.closed
     store.close()
-    for transport in transports:
-        await transport.aclose()
     await client.http.aclose()
 
 
 @pytest.mark.asyncio
-async def test_stop_interrupts_finality_wait_and_retains_records(engine, monkeypatch):
-    _chain, client, directory = engine
+async def test_stop_interrupts_planning_publication_and_keeps_outbox(
+    engine, monkeypatch
+):
+    _chain, client, directory, model = engine
     entered = asyncio.Event()
 
     async def blocked(self, stop):
@@ -227,54 +257,66 @@ async def test_stop_interrupts_finality_wait_and_retains_records(engine, monkeyp
     monkeypatch.setattr(testing_runs.MemoPublisher, "flush", blocked)
     stop = threading.Event()
     task = asyncio.create_task(
-        testing_runs.run_test(directory, options(), {}, lambda _: None, stop)
+        testing_runs.run_test(directory, options(), SETTINGS, lambda _: None, stop)
     )
-    await asyncio.wait_for(entered.wait(), timeout=1)
+    await asyncio.wait_for(entered.wait(), 1)
     stop.set()
-    result = await asyncio.wait_for(task, timeout=1)
-    assert result["status"] == "stopped"
-    assert result["pending_records"] > 0
-    assert (directory / "outputs.json").exists()
+    result = await asyncio.wait_for(task, 1)
+    assert result["status"] == "stopped" and result["pending_records"] > 0
+    assert len(model.requests) == 1 and model.closed
+    assert (directory / "scenario.json").exists()
     await client.http.aclose()
 
 
-@pytest.mark.parametrize(
-    "output", [None, False, 0, 3.5, "plain text", [1, {"a": 2}], {"any": "shape"}]
-)
-def test_decision_accepts_arbitrary_json_output_and_free_action_labels(output):
-    data = {
-        "output": output,
-        "decision_summary": "Return an appropriate task result",
-        "selection_reasons": ["It addresses the input"],
-        "salient_observations": [],
-    }
-    action, args, _summary, result = testing_runs._parse_decision(data)
-    assert action == "RESPOND" and args == {} and result == output
-    data.update(
-        action="arbitrary task label",
-        action_args={"post_id": "not constrained to social data"},
+@pytest.mark.asyncio
+async def test_stop_cancels_pending_model_request(engine):
+    _chain, client, directory, model = engine
+    entered, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def blocked(_data):
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    model.before_response = blocked
+    stop = threading.Event()
+    task = asyncio.create_task(
+        testing_runs.run_test(directory, options(), SETTINGS, lambda _: None, stop)
     )
-    action, args, _summary, result = testing_runs._parse_decision(data)
-    assert (
-        action == "arbitrary task label"
-        and args == data["action_args"]
-        and result == output
-    )
+    await asyncio.wait_for(entered.wait(), 1)
+    stop.set()
+    result = await asyncio.wait_for(task, 1)
+    assert result["status"] == "stopped" and cancelled.is_set() and model.closed
+    await client.http.aclose()
 
 
-def test_context_history_is_not_truncated_and_member_step_counts_have_no_artificial_caps():
-    data = options(rounds=11)
-    data["members"] = [{"name": str(index), "persona": ""} for index in range(9)]
-    testing_runs._validate_options(data)
-    context = {
-        "context": "some arbitrary context",
-        "member_context": None,
-        "prior_outputs": [
-            {"event_id": str(index), "output": "x" * 9000} for index in range(50)
-        ],
-    }
-    messages = testing_runs._prompt(data["members"][0], context, 12)
-    assert json.loads(messages[-1]["content"])["input_context"] == context
+@pytest.mark.asyncio
+async def test_provider_errors_never_echo_api_key_into_artifacts(engine):
+    _chain, client, directory, model = engine
+    secret = "provider-echo-secret-that-must-stay-private"
+
+    class AuthenticationFailure(RuntimeError):
+        status_code = 401
+
+    async def reject(_data):
+        raise AuthenticationFailure(secret)
+
+    model.before_response = reject
+    with pytest.raises(CaptureError, match="authentication failed") as failure:
+        await testing_runs.run_test(
+            directory,
+            options(),
+            {**SETTINGS, "llm_api_key": secret},
+            lambda _: None,
+            threading.Event(),
+        )
+    assert secret not in str(failure.value)
+    for file in directory.rglob("*"):
+        if file.is_file():
+            assert secret.encode() not in file.read_bytes()
+    await client.http.aclose()
 
 
 @pytest.mark.asyncio
@@ -282,117 +324,134 @@ def test_context_history_is_not_truncated_and_member_step_counts_have_no_artific
     "context",
     [None, False, 0, "arbitrary instructions", [1, None], {"values": [False, 0]}],
 )
-async def test_arbitrary_context_survives_the_full_demo_pipeline(engine, context):
-    _chain, client, directory = engine
-    supplied = options(rounds=1)
-    supplied["context"] = context
-    supplied["members"] = [{"name": "Worker", "persona": ""}]
+async def test_arbitrary_context_survives_orchestration_and_member_outputs(
+    engine, context
+):
+    _chain, client, directory, model = engine
+    model.plan.update(
+        members=[{"name": "Worker", "persona": "", "context": context}], rounds=1
+    )
     result = await testing_runs.run_test(
-        directory, supplied, {}, lambda _: None, threading.Event()
+        directory, options(context=context), SETTINGS, lambda _: None, threading.Event()
     )
     store = AuditStore(directory / "audit/audit.sqlite3")
-    decision = next(
+    member = next(
         record
         for record in store.iterate(result["run_id"])
-        if record["kind"] == "decision"
+        if record["kind"] == "decision" and record["agent_id"] == 0
     )
-    assert json.dumps(decision["input_context"]["context"]) == json.dumps(context)
-    assert json.dumps(decision["output"]["context"]) == json.dumps(context)
+    assert json.dumps(member["input_context"]["context"]) == json.dumps(context)
+    assert json.dumps(member["input_context"]["member_context"]) == json.dumps(context)
+    assert json.dumps(member["output"]["input"]) == json.dumps(context)
     assert json.loads((directory / "scenario.json").read_text())["context"] == context
+    assert result["model_calls"] == 3
     store.close()
     await client.http.aclose()
 
 
 @pytest.mark.asyncio
-async def test_arbitrary_model_outputs_are_persisted_without_domain_conversion(
-    engine, monkeypatch
-):
-    import openai
-
-    _chain, client, directory = engine
+async def test_arbitrary_model_outputs_and_separate_role_choices_are_preserved(engine):
+    _chain, client, directory, model = engine
     values = [None, False, 0, 2.5, "answer", ["a", 1], {"nested": {"result": True}}]
-    model = Model()
-    transports = []
-
-    async def create(**kwargs):
-        index = len(model.requests)
-        model.requests.append(kwargs)
-        envelope = {
-            "output": values[index],
-            "decision_summary": "Return the task output",
-            "selection_reasons": ["It satisfies the supplied context"],
-            "salient_observations": [],
-        }
-        return SimpleNamespace(
-            choices=[
-                SimpleNamespace(message=SimpleNamespace(content=json.dumps(envelope)))
-            ]
-        )
-
-    def factory(**kwargs):
-        transports.append(kwargs["http_client"])
-        return model
-
-    model.chat.completions.create = create
-    monkeypatch.setattr(openai, "AsyncOpenAI", factory)
-    supplied = options("model", rounds=1)
-    supplied["members"] = [
-        {"name": str(index), "persona": ""} for index in range(len(values))
-    ]
+    model.plan.update(
+        members=[{"name": str(index), "persona": ""} for index in range(len(values))],
+        rounds=1,
+    )
+    model.outputs = values
     result = await testing_runs.run_test(
-        directory,
-        supplied,
-        {"provider": "local", "llm_model": "local-model"},
-        lambda _: None,
-        threading.Event(),
+        directory, options(), SETTINGS, lambda _: None, threading.Event()
     )
     persisted = json.loads((directory / "outputs.json").read_text())["outputs"]
     assert json.dumps([row["output"] for row in persisted]) == json.dumps(values)
-    assert result["model_calls"] == len(values)
-    for transport in transports:
-        await transport.aclose()
+    assert result["model_calls"] == len(values) + 2
     await client.http.aclose()
+
+
+@pytest.mark.parametrize(
+    "output", [None, False, 0, 3.5, "plain text", [1, {"a": 2}], {"any": "shape"}]
+)
+def test_decision_accepts_arbitrary_json_output_and_free_action_labels(output):
+    data = {**SUMMARY, "output": output}
+    action, args, _summary, result = testing_runs._parse_decision(data)
+    assert action == "RESPOND" and args == {} and result == output
+    data.update(
+        action="arbitrary task label",
+        action_args={"post_id": "not constrained to social data"},
+    )
+    action, args, _summary, result = testing_runs._parse_decision(data)
+    assert action == data["action"] and args == data["action_args"] and result == output
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"mode": "demo"},
+        {"mode": "model"},
+        {"members": []},
+        {"rounds": 0},
+        {"rounds": True},
+    ],
+)
+def test_removed_modes_manual_members_and_invalid_steps_are_rejected(bad):
+    with pytest.raises((ValueError, TypeError)):
+        testing_runs._validate_options(options(**bad))
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        {},
+        {**SUMMARY, "members": [], "rounds": 1},
+        {**SUMMARY, "members": [{"name": ""}], "rounds": 1},
+        {**SUMMARY, "members": [{"name": "A", "persona": False}], "rounds": 1},
+        {**SUMMARY, "members": [{"name": "A"}], "rounds": False},
+    ],
+)
+def test_invalid_orchestration_plan_has_no_fabricated_fallback(plan):
+    with pytest.raises((CaptureError, ValueError, TypeError)):
+        testing_runs._parse_plan(plan)
+
+
+def test_member_and_step_counts_have_no_artificial_cap_and_context_is_not_truncated():
+    model = Model(members=9, rounds=11)
+    plan, _summary = testing_runs._parse_plan(model.plan)
+    assert len(plan["members"]) == 9 and plan["rounds"] == 11
+    context = {
+        "context": "arbitrary",
+        "member_context": None,
+        "prior_outputs": [
+            {"event_id": str(i), "output": "x" * 9000} for i in range(50)
+        ],
+    }
+    assert (
+        json.loads(
+            testing_runs._prompt({"name": "A", "agent_id": 0}, context, 12)[-1][
+                "content"
+            ]
+        )["input_context"]
+        == context
+    )
 
 
 @pytest.mark.asyncio
-async def test_provider_authentication_error_is_actionable_without_echoing_key(
-    engine, monkeypatch
+async def test_step_override_is_explicit_in_orchestrator_input_and_applied_to_execution(
+    engine,
 ):
-    import openai
-
-    _chain, client, directory = engine
-    secret = "provider-echo-secret-that-must-stay-private"
-    model = Model()
-    transports = []
-
-    class AuthenticationFailure(RuntimeError):
-        status_code = 401
-
-    async def reject(**kwargs):
-        raise AuthenticationFailure(secret)
-
-    model.chat.completions.create = reject
-
-    def factory(**kwargs):
-        transports.append(kwargs["http_client"])
-        return model
-
-    monkeypatch.setattr(openai, "AsyncOpenAI", factory)
-    with pytest.raises(CaptureError, match="authentication failed") as failure:
-        await testing_runs.run_test(
-            directory,
-            options("model", 1),
-            {"provider": "local", "llm_model": "local-model", "llm_api_key": secret},
-            lambda _: None,
-            threading.Event(),
-        )
-    assert secret not in str(failure.value)
-    store = AuditStore(directory / "audit/audit.sqlite3")
-    assert "authentication failed" in store.run()["error"]
-    for file in directory.rglob("*"):
-        if file.is_file():
-            assert secret.encode() not in file.read_bytes()
-    store.close()
-    for transport in transports:
-        await transport.aclose()
+    _chain, client, directory, model = engine
+    result = await testing_runs.run_test(
+        directory, options(rounds=1), SETTINGS, lambda _: None, threading.Event()
+    )
+    plan_request = json.loads(model.requests[0]["messages"][-1]["content"])
+    assert plan_request["requested_rounds"] == 1
+    assert result["model_calls"] == 5
+    scenario = json.loads((directory / "scenario.json").read_text())
+    assert scenario["rounds"] == 1 and scenario["plan"]["rounds"] == 2
     await client.http.aclose()
+
+
+def test_depleted_provider_credits_are_actionable_without_exposing_raw_error():
+    error = RuntimeError("fixture-secret")
+    error.status_code = 402
+    reason = testing_runs._failure_reason(error)
+    assert "credits" in reason and "API key" in reason
+    assert "fixture-secret" not in reason

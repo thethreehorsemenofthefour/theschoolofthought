@@ -179,6 +179,22 @@ class AuditStore:
                         "entity_uuid": fields.get("entity_uuid"),
                     }
                 )
+            if kind == "swarm_spawn":
+                nodes.extend(
+                    {
+                        "id": f"agent:{run_id}:{platform}:{member['agent_id']}",
+                        "type": "agent",
+                        "agent_id": member["agent_id"],
+                        "platform": platform,
+                        "entity_uuid": member.get("entity_uuid"),
+                        **{
+                            key: member[key]
+                            for key in ("name", "role")
+                            if key in member
+                        },
+                    }
+                    for member in fields.get("agents", [])
+                )
             for ref in record.get("source_references", []):
                 nodes.append(
                     {

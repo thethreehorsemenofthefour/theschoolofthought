@@ -23,37 +23,29 @@
             <option value="local">Local model</option>
           </select>
         </label>
-        <label>Model<input id="llm-model" name="llm_model" autocomplete="off"></label>
         <label>Base URL<input id="llm-base-url" name="llm_base_url" type="url" required></label>
         <label>API key<input id="llm-api-key" name="llm_api_key" type="password" autocomplete="new-password" placeholder="Blank keeps the saved key"></label>
       </div>
       <p id="key-status" class="muted"></p>
-      <label class="check"><input id="allow-remote" name="allow_remote_llm" type="checkbox"> Allow remote model calls</label>
       <div class="form-grid">
-        <label>Solana RPC<input id="solana-rpc-url" name="solana_rpc_url" type="url" required></label>
-        <label>Signer keypair<input id="solana-keypair-path" name="solana_keypair_path" required></label>
+        <label>Orchestrator model<input id="orchestrator-model" name="orchestrator_model" list="model-options" autocomplete="off" placeholder="Automatic"></label>
+        <label>Swarm model<input id="swarm-model" name="swarm_model" list="model-options" autocomplete="off" placeholder="Automatic"></label>
       </div>
+      <datalist id="model-options"></datalist>
       <div class="actions">
         <button type="submit">Save</button>
+        <button id="refresh-models" type="button">Refresh models</button>
         <button id="check-solana" type="button">Check Solana</button>
       </div>
+      <p id="model-status" class="muted" role="status" aria-live="polite" hidden></p>
       <pre id="solana-status" aria-live="polite" hidden></pre>
     </form>
   </details>
   <details open>
     <summary>New run</summary>
     <form id="run-form">
-      <div class="form-grid">
-        <label>Mode<select id="run-mode"><option value="demo">Demo</option><option value="model">Model</option></select></label>
-        <label>Steps<input id="run-rounds" type="number" min="1" step="1" value="3" required></label>
-      </div>
-      <label>Context<textarea id="run-context-input" rows="3">{"task": "Compare the available approaches", "constraints": []}</textarea></label>
-      <fieldset>
-        <legend>Members</legend>
-        <div id="member-editor"></div>
-        <button id="add-member" type="button">Add member</button>
-      </fieldset>
-      <div class="actions"><button id="start-run" type="submit">Start</button><span id="model-usage-estimate" class="muted"></span></div>
+      <label>Context<textarea id="run-context-input" rows="4"></textarea></label>
+      <div class="actions"><button id="start-run" type="submit">Start</button></div>
     </form>
   </details>
   <section aria-labelledby="jobs-heading">
@@ -65,6 +57,10 @@
     <label>Run<select id="run-select"><option value="">Choose a run</option></select></label>
     <div id="run-overview" hidden>
       <p id="run-description"></p>
+      <section id="final-result" aria-labelledby="final-result-heading" hidden>
+        <h3 id="final-result-heading">Result</h3>
+        <pre id="final-output" tabindex="0" aria-label="Final result"></pre>
+      </section>
       <pre id="run-context-display"></pre>
       <details><summary>Run details</summary><dl id="run-metadata" class="metadata"></dl></details>
       <p><a id="download-graph" href="#">Export graph JSON</a></p>
