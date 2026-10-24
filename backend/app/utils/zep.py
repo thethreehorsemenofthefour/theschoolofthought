@@ -62,8 +62,38 @@ def _cached_zep_client(api_key: str, timeout: float) -> Zep:
     )
 
 
+def graph_backend() -> str:
+    """'zep' (Zep Cloud, default) or 'graphiti' (local Graphiti + Neo4j)."""
+
+    value = os.environ.get("GRAPH_BACKEND", "zep").strip().lower()
+    if value not in ("zep", "graphiti"):
+        raise ValueError("GRAPH_BACKEND must be zep or graphiti")
+    return value
+
+
+def ingestion_wait_timeout_seconds() -> int:
+    """Zep Cloud keeps its fixed deadline. Local Graphiti runs extraction on a local
+    model, which can take far longer, so it may be raised with GRAPH_INGESTION_TIMEOUT_SECONDS."""
+
+    if graph_backend() != "graphiti":
+        return ZEP_INGESTION_WAIT_TIMEOUT_SECONDS
+    value = int(os.environ.get("GRAPH_INGESTION_TIMEOUT_SECONDS", "3600"))
+    if value <= 0:
+        raise ValueError("GRAPH_INGESTION_TIMEOUT_SECONDS must be positive")
+    return value
+
+
 def get_zep_client(api_key: str | None = None, timeout: float | None = None) -> Zep:
-    """Return a process-shared, explicitly configured Zep Cloud client."""
+    """Return a process-shared, explicitly configured Zep Cloud client.
+
+    With GRAPH_BACKEND=graphiti this returns the local Graphiti client, which
+    implements the same calls; no Zep Cloud key or network access is used.
+    """
+
+    if graph_backend() == "graphiti":
+        from .graphiti_zep import get_graphiti_client
+
+        return get_graphiti_client()
 
     # zep-cloud gives ZEP_API_URL precedence even when base_url is explicit.
     # Reject it so this Cloud-only integration cannot silently target a

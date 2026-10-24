@@ -207,6 +207,114 @@ audit trail. It is updated with each implementation milestone.
 - Backend prompts, logs and comments, the frontend UI and the README are English
   only; the `zh` locale, Chinese README and QQ group image were removed.
 
+## 12. Small local models (Ollama)
+
+- `summary_fields` decodes list fields that a model sends as JSON text or as one
+  sentence, and records `summary_normalized` on the decision. Empty reason lists
+  are still rejected.
+- `MIROFISH_AUDIT_STRICT=false` lets a round continue past rejected actions. Each
+  rejection is still a `capture_error` event and the action never runs. Strict
+  remains the default.
+- The dashboard blueprint is named `audit_chain` so it can be registered next to
+  `app/api/audit.py`'s `audit` blueprint.
+- Probe with Ollama 0.18 and the audit tool schema: `qwen3:1.7b` made 4/5 valid
+  audited calls and exposed its reasoning; `llama3.2:3b` 3/5; `llama3.2:1b` 0/5
+  (no tool calls), though it annotates correctly.
+
+## 13. Fully local MiroFish UI run (Graphiti + localhost Solana)
+
+- `GRAPH_BACKEND=graphiti` swaps Zep Cloud for `app/utils/graphiti_zep.py`, a
+  Zep-shaped client on graphiti-core with Neo4j and Ollama (LLM and
+  `nomic-embed-text` embeddings). Graph build, persona retrieval, memory
+  updates and report tools use it unchanged. `GRAPH_BACKEND=zep` (default)
+  keeps Zep Cloud and its fixed 600 s ingestion deadline; only Graphiti reads
+  `GRAPH_INGESTION_TIMEOUT_SECONDS`.
+- Agent `active_hours` are normalized by `app/utils/active_hours.py`
+  (`scripts/active_hours.py` loads it for the runners). Generated configs wrote
+  `["10:00-14:00", ...]`, which never matched an integer hour, so every round
+  after the initial posts had no active agents.
+- `time_config.start_hour` (default 8) sets the hour the first round represents,
+  so a 10-round run covers the working day instead of 00:00-10:00.
+- The config generator no longer assumes Chinese daily routines (UTC+8) and asks
+  for integer hours.
+- A simulation left in `stopping` (for example by a backend restart during
+  shutdown) is accepted by a forced start, which finishes the stop first.
+- The config generator extracts `audit_question` and `audit_assumptions` from the
+  uploaded material (copying listed ids such as A1-A8), so simulations created in
+  the UI give the annotator a question to score stance against and assumptions
+  to tag. They are recorded and anchored in block 0. If extraction fails the
+  config omits them, as before.
+- The annotator keeps valid annotations from a batch and retries only the
+  decisions a small model skipped, one at a time. A timeout retries the same
+  batch instead, and `ANNOTATOR_TIMEOUT_SECONDS` (default 180) allows for a
+  queued local server. `annotation_error` lists only the decisions that still
+  have no annotation.
+- On one 8 GB GPU the UI's live graph-memory updates dominate: each 5-action
+  episode costs Graphiti several LLM calls, and stopping a run waits for that
+  backlog. With Ollama serving one request at a time, round-closing annotator
+  calls queued behind it and stalled rounds; run Ollama with
+  `OLLAMA_NUM_PARALLEL=2` (and `OLLAMA_FLASH_ATTENTION=1`).
+- Agents resend their whole chat history every round. By round 4 prompts reached
+  6-7.5k tokens and Ollama's 4,096-token window cut the start (system prompt and
+  tools), so tool-call failures climbed. `AGENT_MEMORY_WINDOW` (scripts/agent_memory.py)
+  keeps the system prompt plus the last N messages; with `AGENT_MEMORY_WINDOW=6`
+  run Ollama with `OLLAMA_CONTEXT_LENGTH=8192` and `OLLAMA_KV_CACHE_TYPE=q8_0`.
+  CAMEL's own token limit is not used because it slices new messages into
+  fragments once the history is near the limit.
+- The annotator asks for a JSON schema (one entry per decision id, only known
+  assumption ids) and falls back to plain JSON mode if the provider rejects it.
+- The run, report and interaction views show an `Audit chain` header link and
+  the run view a live strip of the latest blocks (`ChainLink.vue`,
+  `ChainStrip.vue`), linking to `/chain/<simulation_id>`.
+- Tests reset `GRAPH_BACKEND` and `MIROFISH_AUDIT_STRICT` per test so a local
+  `.env` does not change results.
+- Model choice on an 8 GB GPU, measured on a full audited OASIS Twitter turn
+  (about 2,100 prompt tokens, 6 tools): `qwen2.5:7b` made 15/15 valid tool calls,
+  `llama3.1:8b` 6/10 (it often answers in prose without a tool call) and
+  `qwen3:1.7b` 4/5. With the English extraction instruction `qwen2.5:7b` also
+  writes Graphiti facts in English, so one model serves agents and the graph
+  and Ollama does not swap models. `llama3.2:1b` handles annotations.
+
+## 14. Chain data inside the MiroFish screens
+
+- `GET /api/audit/<simulation_id>/decisions` (`dashboard.decisions_view`) returns
+  every decision with its outcome, annotation, the block that anchors it and its
+  Solana transaction, plus the question, assumptions and failed turns.
+- `src/composables/auditTrail.js` polls that once per page and matches feed
+  actions to decisions (by created post/comment/quote id, then by
+  platform/round/agent/action). `AuditDrawer.vue`, mounted in `App.vue`, is one
+  slide-over for a record (agent's stated reasons, observer tags, outcome, block,
+  Merkle proof, transaction, Verify), a block (records, Merkle tree, transaction)
+  or an agent (stance by round, assumptions relied on, every decision).
+- Run screen: each feed card shows the agent's "why", its stance and its block,
+  and opens its record; agent names open the agent's trail; chain-strip blocks
+  open in place. Graph nodes of simulated agents show their decisions and average
+  stance (graph uuid = decision `entity_uuid`).
+- Step 2: no longer stops a live run when opened; shows the existing run and its
+  chain, the question and assumptions that will be anchored, and each profile's
+  trail. Profile cards show the name and handle the right way round.
+- Run page: opening or refreshing it shows the existing run instead of
+  force-restarting it; Step 2 asks for a fresh run with `?restart=1`, and the
+  page has explicit Stop and Restart buttons.
+- Project page lists the project's simulations with run and chain status and
+  links (setup, run, report, chat, chain). History adds "View run" and "Solana
+  chain". Report and chat pages show an audit summary (question, stance by
+  round, who leans which way, assumptions relied on); chat answers link to their
+  INTERVIEW records. The chain dashboard accepts `?event=` / `?block=` and links
+  back to the run.
+- `scripts/start_local_solana.sh` keeps 5M shreds of ledger history
+  (`SOLANA_LEDGER_SHREDS`). The test validator's default (~10 minutes) pruned
+  audit transactions, so older records could no longer be verified.
+- Graphiti relation names that are not short labels (a local model once wrote a
+  Chinese paragraph into one) are shown as `RELATES_TO`.
+- The chain views use MiroFish's names for the two simulated worlds (Info Plaza,
+  Topic Community) instead of the internal platform keys; a block that closes a
+  round in both worlds is labelled "Round N".
+- An agent's decisions are drawn as a hash-linked chain (`DecisionChain.vue`): a
+  vertical chain per world in the slide-over (record hash, previous hash, the
+  Solana block that anchors it) and a compact horizontal chain in the graph node
+  panel.
+
 ## File inventory relative to the baseline
 
 | Changed original files | Change |
@@ -231,6 +339,12 @@ audit trail. It is updated with each implementation milestone.
 | `backend/mirofish_audit/dashboard.py`, `flask_api.py`, `scripts/seed_audit_demo.py` | Chain dashboard API and demo data |
 | `frontend/src/views/ChainView.vue`, `frontend/src/components/chain/*`, `frontend/src/api/audit.js` | Chain dashboard UI |
 | `backend/tests/test_audit_merkle_annotations.py` | Merkle, reasoning, annotation and verify-record tests |
+| `backend/app/utils/graphiti_zep.py`, `backend/tests/test_graphiti_backend.py` | Local Graphiti graph backend and its tests |
+| `backend/app/utils/active_hours.py`, `backend/scripts/active_hours.py`, `backend/tests/test_active_hours.py` | Active-hours normalization for generated configs |
+| `backend/tests/test_audit_inputs_generation.py` | Question and assumption extraction checks |
+| `backend/scripts/agent_memory.py`, `backend/tests/test_agent_memory.py` | Agent chat-history window |
+| `frontend/src/composables/auditTrail.js`, `frontend/src/components/chain/AuditDrawer.vue`, `StanceMeter.vue`, `RunSummaryBar.vue`, `AuditSummary.vue`, `frontend/src/components/ProjectSimulations.vue` | Chain data inside the MiroFish screens |
+| `frontend/src/components/chain/ChainLink.vue`, `ChainStrip.vue` | Chain link and live block strip inside the MiroFish views |
 
 ## Design boundary
 

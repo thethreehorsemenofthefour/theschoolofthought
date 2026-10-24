@@ -1,9 +1,12 @@
 <template>
   <router-view />
+  <!-- Solana audit slide-over, opened from feed cards, graph nodes and block strips on any page -->
+  <AuditDrawer />
 </template>
 
 <script setup>
 // Pages are managed by Vue Router
+import AuditDrawer from './components/chain/AuditDrawer.vue'
 </script>
 
 <style>

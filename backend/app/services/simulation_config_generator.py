@@ -25,11 +25,43 @@ from ..utils.logger import get_logger
 from ..utils.locale import get_language_instruction, t
 from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
 from .zep_entity_reader import EntityNode, ZepEntityReader
+from ..utils.active_hours import normalize_active_hours
 
 logger = get_logger('mirofish.simulation_config')
 
-# Chinese daily-routine schedule config (Beijing time)
-CHINA_TIMEZONE_CONFIG = {
+
+def _hour_of_day(value, default: int) -> int:
+    try:
+        return int(value) % 24
+    except (TypeError, ValueError):
+        return default
+
+
+MAX_AUDIT_ASSUMPTIONS = 12
+
+
+def normalize_audit_inputs(raw: Any):
+    """Validate the extracted question and assumptions; drop anything malformed."""
+    if not isinstance(raw, dict):
+        return None, []
+    question = raw.get("question")
+    question = question.strip()[:300] if isinstance(question, str) and question.strip() else None
+    assumptions, seen = [], set()
+    for item in raw.get("assumptions") or []:
+        if not isinstance(item, dict):
+            continue
+        assumption_id = str(item.get("id") or "").strip()[:16]
+        text = item.get("text")
+        if not assumption_id or assumption_id in seen or not isinstance(text, str) or not text.strip():
+            continue
+        seen.add(assumption_id)
+        assumptions.append({"id": assumption_id, "text": text.strip()[:300]})
+        if len(assumptions) == MAX_AUDIT_ASSUMPTIONS:
+            break
+    return question, assumptions
+
+# Reference daily-routine schedule (local time of the simulated audience)
+DAILY_ROUTINE_CONFIG = {
     # Late night (almost no activity)
     "dead_hours": [0, 1, 2, 3, 4, 5],
     # Morning (gradually waking up)
@@ -85,7 +117,7 @@ class AgentActivityConfig:
 
 @dataclass  
 class TimeSimulationConfig:
-    """Time simulation config (based on Chinese daily-routine habits)"""
+    """Time simulation config (based on the simulated audience's daily routine)"""
     # Total simulation duration (simulated hours)
     total_simulation_hours: int = 72  # Default: simulate 72 hours (3 days)
     
@@ -96,7 +128,7 @@ class TimeSimulationConfig:
     agents_per_hour_min: int = 5
     agents_per_hour_max: int = 20
     
-    # Peak hours (19:00-22:00, when Chinese users are most active)
+    # Peak hours (19:00-22:00 by default, when most users are active)
     peak_hours: List[int] = field(default_factory=lambda: [19, 20, 21, 22])
     peak_activity_multiplier: float = 1.5
     
@@ -111,6 +143,10 @@ class TimeSimulationConfig:
     # Work hours
     work_hours: List[int] = field(default_factory=lambda: [9, 10, 11, 12, 13, 14, 15, 16, 17, 18])
     work_activity_multiplier: float = 0.7
+
+    # Hour of day the first round represents. Starting in the morning keeps short runs
+    # inside the hours when agents are active instead of spending them overnight.
+    start_hour: int = 8
 
 
 @dataclass
@@ -175,11 +211,23 @@ class SimulationParameters:
     # Generation metadata
     generated_at: str = field(default_factory=lambda: datetime.now().isoformat())
     generation_reasoning: str = ""  # LLM's reasoning explanation
-    
+
+    # Decision question and key assumptions for the Solana audit trail. The
+    # observer model scores each decision's stance on the question and tags the
+    # assumptions it relies on.
+    audit_question: Optional[str] = None
+    audit_assumptions: List[Dict[str, str]] = field(default_factory=list)
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dict"""
         time_dict = asdict(self.time_config)
+        audit_inputs = {}
+        if self.audit_question:
+            audit_inputs["audit_question"] = self.audit_question
+        if self.audit_assumptions:
+            audit_inputs["audit_assumptions"] = self.audit_assumptions
         return {
+            **audit_inputs,
             "simulation_id": self.simulation_id,
             "project_id": self.project_id,
             "graph_id": self.graph_id,
@@ -307,7 +355,9 @@ class SimulationConfigGenerator:
         event_config_result = self._generate_event_config(context, simulation_requirement, entities)
         event_config = self._parse_event_config(event_config_result)
         reasoning_parts.append(f"{t('progress.eventConfigLabel')}: {event_config_result.get('reasoning', t('common.success'))}")
-        
+
+        audit_question, audit_assumptions = self._generate_audit_inputs(context)
+
         # ========== Steps 3-N: Generate agent configs in batches ==========
         all_agent_configs = []
         for batch_idx in range(num_batches):
@@ -374,13 +424,36 @@ class SimulationConfigGenerator:
             reddit_config=reddit_config,
             llm_model=self.model_name,
             llm_base_url=self.base_url,
-            generation_reasoning=" | ".join(reasoning_parts)
+            generation_reasoning=" | ".join(reasoning_parts),
+            audit_question=audit_question,
+            audit_assumptions=audit_assumptions,
         )
         
         logger.info(f"Simulation config generation complete: {len(params.agent_configs)} agent configs")
         
         return params
     
+    def _generate_audit_inputs(self, context: str):
+        """Extract the decision being simulated and its key assumptions; (None, []) on failure."""
+        prompt = f"""Read the simulation material below.
+
+{context[:self.TIME_CONFIG_CONTEXT_LENGTH]}
+
+## Task
+1. "question": the main decision being simulated, as one yes/no question that a participant can be
+   for or against (for example "Should the Desk launch a SOL-USDC prop AMM on Solana this quarter?").
+2. "assumptions": the key assumptions that decision depends on, at most {MAX_AUDIT_ASSUMPTIONS}.
+   If the material lists assumptions with ids (such as A1, A2), copy those ids and their wording exactly.
+   Otherwise number them A1, A2, ... and write each as one short, testable sentence.
+
+Return JSON only: {{"question": "...", "assumptions": [{{"id": "A1", "text": "..."}}]}}"""
+        system_prompt = f"You extract the decision and assumptions from a brief. Return pure JSON.\n\n{get_language_instruction()}"
+        try:
+            return normalize_audit_inputs(self._call_llm_with_retry(prompt, system_prompt))
+        except Exception as e:
+            logger.warning(f"Audit question extraction failed: {e}; continuing without it")
+            return None, []
+
     def _build_context(
         self,
         simulation_requirement: str,
@@ -552,7 +625,7 @@ class SimulationConfigGenerator:
 Generate the time config JSON.
 
 ### Basic principles (for reference only; adjust flexibly to the specific event and participating groups):
-- Infer the time zone and daily routine of the target user groups from the simulation scenario; the following is a reference example for UTC+8
+- Infer the time zone and daily routine of the target user groups from the simulation scenario; the following is a reference example for a typical working day
 - 0:00-5:00: almost no activity (activity multiplier 0.05)
 - 6:00-8:00: gradually more active (activity multiplier 0.4)
 - Work hours 9:00-18:00: moderately active (activity multiplier 0.7)
@@ -569,6 +642,7 @@ Example:
 {{
     "total_simulation_hours": 72,
     "minutes_per_round": 60,
+    "start_hour": 8,
     "agents_per_hour_min": 5,
     "agents_per_hour_max": 50,
     "peak_hours": [19, 20, 21, 22],
@@ -581,6 +655,7 @@ Example:
 Field descriptions:
 - total_simulation_hours (int): Total simulation duration, 24-168 hours; short for breaking events, long for ongoing topics
 - minutes_per_round (int): Duration of each round, 30-120 minutes; 60 minutes recommended
+- start_hour (int): Hour of day (0-23) the first round represents, usually when the target groups start their day
 - agents_per_hour_min (int): Minimum agents activated per hour (range: 1-{max_agents_allowed})
 - agents_per_hour_max (int): Maximum agents activated per hour (range: 1-{max_agents_allowed})
 - peak_hours (int array): Peak hours, adjusted to the groups participating in the event
@@ -599,17 +674,18 @@ Field descriptions:
             return self._get_default_time_config(num_entities)
     
     def _get_default_time_config(self, num_entities: int) -> Dict[str, Any]:
-        """Get the default time config (Chinese daily routine)"""
+        """Get the default time config (typical working day)"""
         return {
             "total_simulation_hours": 72,
             "minutes_per_round": 60,  # 1 hour per round to speed up the flow of time
+            "start_hour": 8,
             "agents_per_hour_min": max(1, num_entities // 15),
             "agents_per_hour_max": max(5, num_entities // 5),
             "peak_hours": [19, 20, 21, 22],
             "off_peak_hours": [0, 1, 2, 3, 4, 5],
             "morning_hours": [6, 7, 8],
             "work_hours": [9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
-            "reasoning": "Using the default Chinese daily-routine config (1 hour per round)"
+            "reasoning": "Using the default working-day config (1 hour per round)"
         }
     
     def _parse_time_config(self, result: Dict[str, Any], num_entities: int) -> TimeSimulationConfig:
@@ -635,6 +711,7 @@ Field descriptions:
         return TimeSimulationConfig(
             total_simulation_hours=result.get("total_simulation_hours", 72),
             minutes_per_round=result.get("minutes_per_round", 60),  # Default: 1 hour per round
+            start_hour=_hour_of_day(result.get("start_hour"), 8),
             agents_per_hour_min=agents_per_hour_min,
             agents_per_hour_max=agents_per_hour_max,
             peak_hours=result.get("peak_hours", [19, 20, 21, 22]),
@@ -845,7 +922,7 @@ Simulation requirement: {simulation_requirement}
 
 ## Task
 Generate an activity config for each entity. Notes:
-- **Timing should match the target user groups' daily routines**: the following is a reference (UTC+8); adjust to the simulation scenario
+- **Timing should match the target user groups' daily routines**: the following is a reference for a typical working day; adjust to the simulation scenario
 - **Official institutions** (University/GovernmentAgency): low activity (0.1-0.3), active during work hours (9-17), slow response (60-240 minutes), high influence (2.5-3.0)
 - **Media** (MediaOutlet): medium activity (0.4-0.6), active all day (8-23), fast response (5-30 minutes), high influence (2.0-2.5)
 - **Individuals** (Student/Person/Alumni): high activity (0.6-0.9), mainly active in the evening (18-23), fast response (1-15 minutes), low influence (0.8-1.2)
@@ -859,7 +936,7 @@ Return JSON format (no markdown):
             "activity_level": <0.0-1.0>,
             "posts_per_hour": <posting frequency>,
             "comments_per_hour": <commenting frequency>,
-            "active_hours": [<list of active hours, taking Chinese daily routines into account>],
+            "active_hours": [<integer hours 0-23 when this entity is active, e.g. [9, 10, 11, 12, 18, 19]>],
             "response_delay_min": <minimum response delay in minutes>,
             "response_delay_max": <maximum response delay in minutes>,
             "sentiment_bias": <-1.0 to 1.0>,
@@ -898,7 +975,7 @@ Return JSON format (no markdown):
                 activity_level=cfg.get("activity_level", 0.5),
                 posts_per_hour=cfg.get("posts_per_hour", 0.5),
                 comments_per_hour=cfg.get("comments_per_hour", 1.0),
-                active_hours=cfg.get("active_hours", list(range(9, 23))),
+                active_hours=normalize_active_hours(cfg.get("active_hours"), list(range(9, 23))),
                 response_delay_min=cfg.get("response_delay_min", 5),
                 response_delay_max=cfg.get("response_delay_max", 60),
                 sentiment_bias=cfg.get("sentiment_bias", 0.0),
@@ -910,7 +987,7 @@ Return JSON format (no markdown):
         return configs
     
     def _generate_agent_config_by_rule(self, entity: EntityNode) -> Dict[str, Any]:
-        """Generate a single agent config from rules (Chinese daily routine)"""
+        """Generate a single agent config from rules (typical working day)"""
         entity_type = (entity.get_entity_type() or "Unknown").lower()
         
         if entity_type in ["university", "governmentagency", "ngo"]:

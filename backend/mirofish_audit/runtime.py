@@ -1,10 +1,11 @@
 """Shared publication barriers for single- and dual-platform simulations."""
 
 import asyncio
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from .annotator import create_annotator
+from .annotator import PartialAnnotation, create_annotator
 from .capture import AgentCapture
 from .lease import AuditLease
 from .records import CaptureError
@@ -14,6 +15,18 @@ from .store import AuditStore
 
 def store_path(simulation_dir) -> Path:
     return Path(simulation_dir) / "audit" / "audit.sqlite3"
+
+
+def strict() -> bool:
+    """MIROFISH_AUDIT_STRICT=false lets a round continue past rejected actions.
+
+    Rejected actions are still recorded as capture_error events and never run.
+    Strict (the default) stops the run on the first capture failure.
+    """
+    value = os.environ.get("MIROFISH_AUDIT_STRICT", "true").lower()
+    if value not in ("true", "false"):
+        raise ValueError("MIROFISH_AUDIT_STRICT must be true or false")
+    return value == "true"
 
 
 def validate_start(simulation_dir):
@@ -173,14 +186,19 @@ class AuditRuntime:
         size = self.annotator.config.batch_size
         for start in range(0, len(decisions), size):
             chunk = decisions[start:start + size]
+            missing, reason = [], None
             try:
                 results = await self.annotator.annotate(
                     [self._annotation_input(d) for d in chunk], self.assumptions, self.question)
+            except PartialAnnotation as exc:
+                results, missing, reason = exc.results, exc.missing, str(exc)
             except Exception as exc:
-                self.store.append(self.run_id, "annotation_error", platform=platform, round_num=number,
-                                  decision_ids=[d["event_id"] for d in chunk], reason=str(exc)[:300])
-                continue
-            for decision, result in zip(chunk, results, strict=True):
+                results, missing, reason = [], [d["event_id"] for d in chunk], str(exc)
+            by_id = {result["decision_id"]: result for result in results}
+            for decision in chunk:
+                result = by_id.get(decision["event_id"])
+                if result is None:
+                    continue
                 self.store.append(
                     self.run_id, "annotation", platform=platform, round_num=number,
                     decision_id=decision["event_id"], subject_agent_id=decision.get("agent_id"),
@@ -189,6 +207,9 @@ class AuditRuntime:
                     reasoning_sha256=decision.get("reasoning_sha256"),
                     main_points=result["main_points"], stance=result["stance"],
                     assumptions=result["assumptions"])
+            if missing:
+                self.store.append(self.run_id, "annotation_error", platform=platform, round_num=number,
+                                  decision_ids=missing, reason=reason[:300])
 
     async def close(self):
         """Release everything the runtime holds: annotator, RPC client, store and lease."""
@@ -266,10 +287,12 @@ class AuditRuntime:
             if expects_summary and not capture.seen:
                 capture.fail("Selected agent returned without any recorded decision")
             failures.extend(capture.errors)
-        if failures:
+        if failures and strict():
             raise CaptureError(
                 "Audit capture incomplete: " + "; ".join(dict.fromkeys(failures))
             )
+        # Non-strict: each rejected action is already a capture_error event and was
+        # never executed, so the round can continue without unaudited actions.
         return result
 
     async def _wait_barrier(self, future):

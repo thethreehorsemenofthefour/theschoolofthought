@@ -70,7 +70,10 @@ def create_app(config_class=Config):
     app.register_blueprint(simulation_bp, url_prefix='/api/simulation')
     app.register_blueprint(audit_bp, url_prefix='/api/simulation')
     app.register_blueprint(report_bp, url_prefix='/api/report')
-    app.register_blueprint(create_audit_blueprint(Config.OASIS_SIMULATION_DATA_DIR), url_prefix='/api/audit')
+    # The chain dashboard reads MiroFish simulations and the Zep-free testing app's runs.
+    project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+    audit_roots = [Config.OASIS_SIMULATION_DATA_DIR, os.path.join(project_root, '.local', 'test-app', 'runs')]
+    app.register_blueprint(create_audit_blueprint(audit_roots), url_prefix='/api/audit')
 
     # Health check
     @app.route('/health')

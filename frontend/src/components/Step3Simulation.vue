@@ -91,7 +91,13 @@
       </div>
 
       <div class="action-controls">
-        <button 
+        <button v-if="phase === 1" class="action-btn ghost" :disabled="isStopping" title="Stop the run; recorded decisions stay on chain" @click="handleStopSimulation">
+          {{ isStopping ? 'Stopping…' : '■ Stop' }}
+        </button>
+        <button v-else class="action-btn ghost" :disabled="isStarting" title="Run the simulation again from round 0" @click="confirmRestart">
+          ↻ Restart
+        </button>
+        <button
           class="action-btn primary"
           :disabled="phase !== 2 || isGeneratingReport"
           @click="handleNextStep"
@@ -138,12 +144,20 @@
               <div class="marker-dot"></div>
             </div>
             
-            <div class="timeline-card">
+            <div
+              class="timeline-card"
+              :class="{ traced: !!traces.get(action._uniqueId) }"
+              :role="traces.get(action._uniqueId) ? 'button' : undefined"
+              :tabindex="traces.get(action._uniqueId) ? 0 : undefined"
+              :title="traces.get(action._uniqueId) ? 'Open this decision\'s Solana record' : undefined"
+              @click="openTrace(action)"
+              @keydown.enter="openTrace(action)"
+            >
               <div class="card-header">
-                <div class="agent-info">
+                <button class="agent-info" type="button" title="This agent's decisions on chain" @click.stop="openAgentTrail(action)">
                   <div class="avatar-placeholder">{{ (action.agent_name || 'A')[0] }}</div>
                   <span class="agent-name">{{ action.agent_name }}</span>
-                </div>
+                </button>
                 
                 <div class="header-meta">
                   <div class="platform-indicator">
@@ -254,9 +268,22 @@
                 </div>
               </div>
 
+              <div v-if="traces.get(action._uniqueId)?.summary_source === 'model'" class="why-line">
+                <span class="why-k">why</span>{{ traces.get(action._uniqueId).decision_summary }}
+              </div>
+
               <div class="card-footer">
                 <span class="time-tag">R{{ action.round_num }} • {{ formatActionTime(action.timestamp) }}</span>
-                <!-- Platform tag removed as it is in header now -->
+                <span v-if="traces.get(action._uniqueId)" class="chain-tags">
+                  <StanceMeter v-if="traces.get(action._uniqueId).annotation" compact :value="traces.get(action._uniqueId).annotation.stance" />
+                  <span class="chain-chip" :class="traces.get(action._uniqueId).block?.state || 'pending'">
+                    <i class="chip-dot"></i>{{ traces.get(action._uniqueId).block ? `block #${pad(traces.get(action._uniqueId).block.index)}` : 'sealing…' }}
+                  </span>
+                </span>
+                <span v-else-if="trail.hasTrail.value && action.action_type !== 'DO_NOTHING'" class="chain-chip none"
+                      :title="action.round_num < latestTrailRound ? 'No audit record matched this action' : 'Waiting for the audit record'">
+                  {{ action.round_num < latestTrailRound ? 'not on chain' : 'recording…' }}
+                </span>
               </div>
             </div>
           </div>
@@ -296,6 +323,8 @@ import {
   getRunStatusDetail
 } from '../api/simulation'
 import { generateReport } from '../api/report'
+import { openAudit, useAuditTrail } from '../composables/auditTrail'
+import StanceMeter from './chain/StanceMeter.vue'
 
 const { t } = useI18n()
 
@@ -325,6 +354,32 @@ const runStatus = ref({})
 const allActions = ref([]) // All actions (accumulated incrementally)
 const actionIds = ref(new Set()) // Action IDs seen, for de-duplication
 const scrollContainer = ref(null)
+
+// Solana audit trail for this simulation: each feed action maps to its decision record
+const trail = useAuditTrail(computed(() => props.simulationId))
+const traces = computed(() => {
+  const map = new Map()
+  if (!trail.hasTrail.value) return map
+  for (const action of allActions.value) {
+    const decision = trail.match(action)
+    if (decision) map.set(action._uniqueId, decision)
+  }
+  return map
+})
+// Feed and audit polls are not in step; an unmatched action from the newest round is
+// most likely just not loaded yet, so it reads "recording…" rather than "not on chain".
+const latestTrailRound = computed(() => {
+  const rounds = (trail.data.value?.decisions || []).map(d => d.round).filter(r => typeof r === 'number')
+  return rounds.length ? Math.max(...rounds) : -1
+})
+const pad = n => String(n).padStart(3, '0')
+const openTrace = action => {
+  const decision = traces.value.get(action._uniqueId)
+  if (decision) openAudit(props.simulationId, { type: 'record', id: decision.event_id })
+}
+const openAgentTrail = action => {
+  if (action.agent_id != null) openAudit(props.simulationId, { type: 'agent', id: action.agent_id })
+}
 
 // Computed
 // Actions in chronological order (newest last, i.e. at the bottom)
@@ -386,6 +441,9 @@ const doStartSimulation = async () => {
     return
   }
 
+  // A restart keeps the previous run's round count when the URL doesn't set one
+  const previousRounds = runStatus.value?.total_rounds || null
+
   // Reset all state first so the previous run doesn't interfere
   resetAllState()
   
@@ -402,9 +460,10 @@ const doStartSimulation = async () => {
       enable_graph_memory_update: true  // Enable dynamic graph memory updates
     }
     
-    if (props.maxRounds) {
-      params.max_rounds = props.maxRounds
-      addLog(t('log.setMaxRounds', { rounds: props.maxRounds }))
+    const rounds = props.maxRounds || previousRounds
+    if (rounds) {
+      params.max_rounds = rounds
+      addLog(t('log.setMaxRounds', { rounds }))
     }
     
     addLog(t('log.graphMemoryUpdateEnabled'))
@@ -688,10 +747,50 @@ watch(() => props.systemLogs?.length, () => {
   })
 })
 
-onMounted(() => {
+// Show an existing run instead of wiping it: opening or refreshing this page used to
+// force-restart the simulation. Step 2 asks for a fresh run with ?restart=1.
+const attachToRun = (status) => {
+  runStatus.value = status
+  const state = status.runner_status
+  addLog(`Showing the existing run (${state}). Use Restart to run it again.`)
+  fetchRunStatusDetail()
+  if (['running', 'paused', 'stopping', 'starting'].includes(state)) {
+    phase.value = 1
+    emit('update-status', 'processing')
+    startStatusPolling()
+    startDetailPolling()
+  } else {
+    phase.value = 2
+    emit('update-status', state === 'failed' ? 'error' : 'completed')
+  }
+}
+
+const confirmRestart = () => {
+  const ok = window.confirm('Run this simulation again from round 0? The current feed is cleared. Its audit records stay on Solana and remain viewable.')
+  if (ok) doStartSimulation()
+}
+
+onMounted(async () => {
   addLog(t('log.step3Init'))
-  if (props.simulationId) {
+  if (!props.simulationId) return
+  const query = { ...router.currentRoute.value.query }
+  if (query.restart === '1') {
+    delete query.restart
+    router.replace({ query })
     doStartSimulation()
+    return
+  }
+  let status = null
+  try {
+    const res = await getRunStatus(props.simulationId)
+    status = res.success ? res.data : null
+  } catch (err) {
+    status = null
+  }
+  if (!status || !status.runner_status || status.runner_status === 'idle') {
+    doStartSimulation()
+  } else {
+    attachToRun(status)
   }
 })
 
@@ -1161,11 +1260,72 @@ onUnmounted(() => {
 .card-footer {
   margin-top: 12px;
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
   font-size: 10px;
   color: #BBB;
   font-family: 'JetBrains Mono', monospace;
 }
+
+/* --- Solana audit on feed cards --- */
+.timeline-card.traced { cursor: pointer; }
+.timeline-card.traced:hover { border-color: #FF5722; box-shadow: 3px 3px 0 #FF5722; }
+.timeline-card.traced:focus-visible { outline: 2px solid #FF5722; outline-offset: 2px; }
+button.agent-info {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+button.agent-info:hover .agent-name { text-decoration: underline; }
+.why-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin-top: 4px;
+  padding: 8px 10px;
+  background: #FAFAFA;
+  border-left: 2px solid #000;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #444;
+}
+.why-k {
+  flex: none;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: #FF5722;
+}
+.chain-tags { display: inline-flex; align-items: center; gap: 10px; }
+.chain-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #000;
+  color: #000;
+  padding: 1px 6px;
+  font-size: 10px;
+  background: #FFF;
+}
+.chain-chip.pending { border-style: dashed; color: #888; border-color: #BBB; }
+.chain-chip.none { border: 1px dashed #DDD; color: #BBB; }
+.chip-dot { width: 6px; height: 6px; border-radius: 50%; background: #BDBDBD; display: inline-block; }
+.chain-chip.finalized .chip-dot { background: #4CAF50; }
+.action-controls { display: flex; align-items: center; gap: 8px; flex: none; }
+.action-btn.ghost {
+  background: #FFF;
+  color: #000;
+  border: 1px solid #000;
+  padding: 9px 12px;
+}
+.action-btn.ghost:hover:not(:disabled) { background: #000; color: #FFF; }
 
 /* Waiting State */
 .waiting-state {

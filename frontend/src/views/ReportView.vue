@@ -21,6 +21,7 @@
       </div>
 
       <div class="header-right">
+        <ChainLink :simulation-id="simulationId || ''" />
         <LanguageSwitcher />
         <div class="step-divider"></div>
         <div class="workflow-step">
@@ -39,7 +40,8 @@
     <main class="content-area">
       <!-- Left Panel: Graph -->
       <div class="panel-wrapper left" :style="leftPanelStyle">
-        <GraphPanel 
+        <GraphPanel
+          :simulationId="simulationId"
           :graphData="graphData"
           :loading="graphLoading"
           :currentPhase="4"
@@ -73,6 +75,7 @@ import { getProject, getGraphData } from '../api/graph'
 import { getSimulation } from '../api/simulation'
 import { getReport } from '../api/report'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
+import ChainLink from '../components/chain/ChainLink.vue'
 
 const route = useRoute()
 const router = useRouter()

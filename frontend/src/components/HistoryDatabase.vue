@@ -169,8 +169,17 @@
                 <span class="btn-icon">◈</span>
                 <span class="btn-text">{{ $t('history.step2Button') }}</span>
               </button>
-              <button 
-                class="modal-btn btn-report" 
+              <button
+                class="modal-btn btn-run"
+                @click="goToRun"
+                :disabled="!selectedProject.runner_status || selectedProject.runner_status === 'idle'"
+              >
+                <span class="btn-step">Step3</span>
+                <span class="btn-icon">▶</span>
+                <span class="btn-text">View run</span>
+              </button>
+              <button
+                class="modal-btn btn-report"
                 @click="goToReport"
                 :disabled="!selectedProject.report_id"
               >
@@ -178,10 +187,17 @@
                 <span class="btn-icon">◆</span>
                 <span class="btn-text">{{ $t('history.step4Button') }}</span>
               </button>
+              <button
+                class="modal-btn btn-chain"
+                @click="goToChain"
+              >
+                <span class="btn-step">Audit</span>
+                <span class="btn-icon">⛓</span>
+                <span class="btn-text">Solana chain</span>
+              </button>
             </div>
-            <!-- Replay unavailable hint -->
             <div class="modal-playback-hint">
-              <span class="hint-text">{{ $t('history.replayHint') }}</span>
+              <span class="hint-text">Opening a run shows it as it is; nothing restarts. Every agent decision is anchored on Solana.</span>
             </div>
           </div>
         </div>
@@ -427,6 +443,22 @@ const goToSimulation = () => {
       name: 'Simulation',
       params: { simulationId: selectedProject.value.simulation_id }
     })
+    closeModal()
+  }
+}
+
+// Navigate to the run page; it shows the existing run rather than restarting it
+const goToRun = () => {
+  if (selectedProject.value?.simulation_id) {
+    router.push({ name: 'SimulationRun', params: { simulationId: selectedProject.value.simulation_id } })
+    closeModal()
+  }
+}
+
+// Navigate to the Solana audit chain of this simulation
+const goToChain = () => {
+  if (selectedProject.value?.simulation_id) {
+    router.push({ name: 'Chain', params: { simulationId: selectedProject.value.simulation_id } })
     closeModal()
   }
 }
@@ -1036,7 +1068,7 @@ onUnmounted(() => {
 
 .modal-content {
   background: #FFFFFF;
-  width: 560px;
+  width: 700px;
   max-width: 90vw;
   max-height: 85vh;
   overflow-y: auto;
@@ -1323,6 +1355,9 @@ onUnmounted(() => {
 .modal-btn.btn-project .btn-icon { color: #3B82F6; }
 .modal-btn.btn-simulation .btn-icon { color: #F59E0B; }
 .modal-btn.btn-report .btn-icon { color: #10B981; }
+.modal-btn.btn-run .btn-icon { color: #FF5722; }
+.modal-btn.btn-chain .btn-icon { color: #000; }
+@media (max-width: 720px) { .modal-actions { flex-wrap: wrap; padding: 16px; } .modal-btn { flex: 1 1 40%; } }
 
 .modal-btn:hover:not(:disabled) .btn-text {
   color: #111827;

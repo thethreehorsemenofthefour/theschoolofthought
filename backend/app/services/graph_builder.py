@@ -22,9 +22,9 @@ from ..utils.ontology import (
     normalize_ontology_source_targets,
 )
 from ..utils.zep import (
-    ZEP_INGESTION_WAIT_TIMEOUT_SECONDS,
     call_zep_read_with_retry,
     get_zep_client,
+    ingestion_wait_timeout_seconds,
     is_retryable_zep_error,
 )
 from .text_processor import TextProcessor
@@ -636,7 +636,7 @@ class GraphBuilderService:
     ) -> List[str]:
         """Wait for a Batch API terminal state and validate every item."""
 
-        timeout = timeout or ZEP_INGESTION_WAIT_TIMEOUT_SECONDS
+        timeout = timeout or ingestion_wait_timeout_seconds()
         start_time = time.time()
         terminal_states = {"succeeded", "partial", "failed", "invalid", "canceled"}
 
@@ -721,9 +721,10 @@ class GraphBuilderService:
         self,
         episode_uuids: List[str],
         progress_callback: Optional[Callable] = None,
-        timeout: int = ZEP_INGESTION_WAIT_TIMEOUT_SECONDS
+        timeout: int | None = None
     ):
         """Wait for all episodes to finish processing (by querying each episode's processed status)"""
+        timeout = timeout or ingestion_wait_timeout_seconds()
         if not episode_uuids:
             if progress_callback:
                 progress_callback(t('progress.noEpisodesWait'), 1.0)

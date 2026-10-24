@@ -21,12 +21,7 @@
       </div>
 
       <div class="header-right">
-        <router-link
-          v-if="currentSimulationId"
-          :to="{ name: 'Chain', params: { simulationId: currentSimulationId } }"
-          title="See this run's decisions anchored on Solana"
-          style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #000; border: 1px solid #000; padding: 4px 10px; text-decoration: none;"
-        >Audit chain ↗</router-link>
+        <ChainLink :simulation-id="currentSimulationId" />
         <LanguageSwitcher />
         <div class="step-divider"></div>
         <div class="workflow-step">
@@ -41,11 +36,15 @@
       </div>
     </header>
 
+    <!-- Live Solana audit chain: one block per round -->
+    <ChainStrip v-if="currentSimulationId" :simulation-id="currentSimulationId" />
+
     <!-- Main Content Area -->
     <main class="content-area">
       <!-- Left Panel: Graph -->
       <div class="panel-wrapper left" :style="leftPanelStyle">
-        <GraphPanel 
+        <GraphPanel
+          :simulationId="currentSimulationId"
           :graphData="graphData"
           :loading="graphLoading"
           :currentPhase="3"
@@ -82,6 +81,8 @@ import Step3Simulation from '../components/Step3Simulation.vue'
 import { getProject, getGraphData } from '../api/graph'
 import { getSimulation, getSimulationConfig, stopSimulation, closeSimulationEnv, getEnvStatus } from '../api/simulation'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
+import ChainLink from '../components/chain/ChainLink.vue'
+import ChainStrip from '../components/chain/ChainStrip.vue'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
@@ -439,6 +440,7 @@ onUnmounted(() => {
 /* Content */
 .content-area {
   flex: 1;
+  min-height: 0;
   display: flex;
   position: relative;
   overflow: hidden;

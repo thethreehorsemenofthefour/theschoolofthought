@@ -60,6 +60,26 @@
           
           <!-- Node details -->
           <div v-if="selectedItem.type === 'node'" class="detail-content">
+            <!-- This entity's decisions in the simulation, anchored on Solana -->
+            <div v-if="simulationId && trail.hasTrail.value" class="chain-section" :class="{ empty: !nodeDecisions.length }">
+              <div class="chain-head">
+                <span class="chain-title">⛓ On Solana</span>
+                <span v-if="nodeDecisions.length" class="chain-count">{{ nodeDecisions.length }} decisions</span>
+              </div>
+              <template v-if="nodeDecisions.length">
+                <div class="chain-stance">
+                  <span class="chain-k">avg stance</span>
+                  <StanceMeter :value="nodeAvgStance" />
+                </div>
+                <DecisionChain direction="horizontal" compact :decisions="nodeDecisions" :platform="nodeDecisions[0]?.platform"
+                               @select="id => openAudit(simulationId, { type: 'record', id })" />
+                <button class="chain-open" type="button" @click="openAudit(simulationId, { type: 'chain', agent: nodeDecisions[0].agent_id })">
+                  Open on the full chain →
+                </button>
+              </template>
+              <span v-else class="chain-none">Not a simulated agent: no decisions recorded for this entity.</span>
+            </div>
+
             <div class="detail-row">
               <span class="detail-label">Name:</span>
               <span class="detail-value">{{ selectedItem.data.name }}</span>
@@ -238,12 +258,17 @@
 <script setup>
 import { ref, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
 import * as d3 from 'd3'
+import { openAudit, useAuditTrail } from '../composables/auditTrail'
+import StanceMeter from './chain/StanceMeter.vue'
+import DecisionChain from './chain/DecisionChain.vue'
 
 const props = defineProps({
   graphData: Object,
   loading: Boolean,
   currentPhase: Number,
-  isSimulating: Boolean
+  isSimulating: Boolean,
+  // When set, agent nodes show their decisions anchored on Solana
+  simulationId: { type: String, default: null }
 })
 
 const emit = defineEmits(['refresh', 'toggle-maximize'])
@@ -251,6 +276,21 @@ const emit = defineEmits(['refresh', 'toggle-maximize'])
 const graphContainer = ref(null)
 const graphSvg = ref(null)
 const selectedItem = ref(null)
+
+// A graph entity is an agent when the simulation's decisions carry its uuid.
+const trail = useAuditTrail(computed(() => props.simulationId))
+const nodeDecisions = computed(() => {
+  const node = selectedItem.value?.type === 'node' ? selectedItem.value.data : null
+  if (!node || !trail.hasTrail.value) return []
+  const byUuid = trail.entityDecisions(node.uuid)
+  if (byUuid.length) return byUuid
+  const name = (node.name || '').trim().toLowerCase()
+  return name ? (trail.data.value.decisions || []).filter(d => (d.agent || '').trim().toLowerCase() === name) : []
+})
+const nodeAvgStance = computed(() => {
+  const xs = nodeDecisions.value.map(d => d.annotation?.stance).filter(s => typeof s === 'number')
+  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null
+})
 const showEdgeLabels = ref(true) // Show edge labels by default
 const expandedSelfLoops = ref(new Set()) // Expanded self-loop items
 const showSimulationFinishedHint = ref(false) // Hint shown after the simulation ends
@@ -1127,6 +1167,38 @@ input:checked + .slider:before {
   padding-top: 14px;
   border-top: 1px solid #F0F0F0;
 }
+
+/* On-chain decisions of the selected agent */
+.chain-section {
+  border: 2px solid #000;
+  box-shadow: 3px 3px 0 #000;
+  padding: 10px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chain-section.empty { border: 1px dashed #BDBDBD; box-shadow: none; }
+.chain-head { display: flex; justify-content: space-between; align-items: baseline; }
+.chain-title { font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
+.chain-count { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #FF5722; }
+.chain-stance { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chain-k { font-size: 11px; color: #888; }
+.chain-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
+  border: none; border-top: 1px solid #F0F0F0; background: none; padding: 6px 0; text-align: left; cursor: pointer; font: inherit;
+}
+.chain-row:hover .chain-sum { text-decoration: underline; }
+.chain-act { font-family: 'JetBrains Mono', monospace; font-size: 9px; background: #000; color: #FFF; padding: 1px 5px; }
+.chain-sum { font-size: 12px; color: #333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chain-dot { width: 7px; height: 7px; border-radius: 50%; background: #BDBDBD; }
+.chain-dot.finalized { background: #4CAF50; }
+.chain-open {
+  margin-top: 2px; border: 1px solid #000; background: #FFF; padding: 6px 8px; font: inherit; font-size: 12px;
+  font-weight: 600; cursor: pointer; text-align: left;
+}
+.chain-open:hover { background: #000; color: #FFF; }
+.chain-none { font-size: 12px; color: #888; }
 
 .section-title {
   font-size: 12px;

@@ -13,6 +13,7 @@
             </div>
             <h1 class="main-title">{{ reportOutline.title }}</h1>
             <p class="sub-title">{{ reportOutline.summary }}</p>
+            <AuditSummary v-if="simulationId" class="report-audit" :simulation-id="simulationId" />
             <div class="header-divider"></div>
           </div>
 
@@ -73,6 +74,7 @@
             <div class="waiting-ring"></div>
           </div>
           <span class="waiting-text">Waiting for Report Agent...</span>
+          <AuditSummary v-if="simulationId" class="report-audit waiting" :simulation-id="simulationId" />
         </div>
       </div>
 
@@ -393,6 +395,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, h, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import AuditSummary from './chain/AuditSummary.vue'
 import { getAgentLog, getConsoleLog } from '../api/report'
 
 const router = useRouter()
@@ -2213,6 +2216,8 @@ watch(() => props.reportId, (newId) => {
 </script>
 
 <style scoped>
+.report-audit { margin: 18px 0 6px; }
+.report-audit.waiting { margin-top: 28px; width: min(720px, 92%); text-align: left; }
 .report-panel {
   height: 100%;
   display: flex;

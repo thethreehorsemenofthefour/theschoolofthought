@@ -250,6 +250,53 @@ async def test_annotator_failure_is_recorded_and_the_round_still_closes(runtime)
     assert kinds == ["decision", "outcome", "annotation_error", "round_manifest"]
 
 
+def test_list_fields_sent_as_text_are_decoded_and_flagged():
+    from mirofish_audit.records import CaptureError, summary_fields
+
+    _, summary = summary_fields({"content": "x", "decision_summary": "Hold back",
+                                 "selection_reasons": '["Inventory risk", "Fee war"]',
+                                 "salient_observations": "Thin on-chain liquidity"})
+    assert summary["selection_reasons"] == ["Inventory risk", "Fee war"]
+    assert summary["salient_observations"] == ["Thin on-chain liquidity"]
+    assert summary["summary_normalized"] == ["selection_reasons", "salient_observations"]
+    _, plain = summary_fields({"decision_summary": "Hold", "selection_reasons": ["Risk"],
+                               "salient_observations": []})
+    assert "summary_normalized" not in plain
+    with pytest.raises(CaptureError):
+        summary_fields({"decision_summary": "Hold", "selection_reasons": "[]", "salient_observations": []})
+
+
+class CamelLikeEnv(Env):
+    """CAMEL turns a tool exception into a tool result instead of raising it."""
+
+    async def step(self, actions):
+        from mirofish_audit.records import CaptureError
+
+        for agent, action in actions.items():
+            try:
+                await agent.tools["create_post"].async_call(**action.args)
+            except CaptureError:
+                pass
+
+
+@pytest.mark.asyncio
+async def test_non_strict_mode_records_rejection_and_keeps_the_round(runtime, monkeypatch):
+    from mirofish_audit.records import CaptureError
+
+    env = CamelLikeEnv()
+    runtime.bind(env, "twitter", tool_factory=Tool)
+    runtime.begin_round("twitter", 1)
+    with pytest.raises(CaptureError):  # strict by default
+        await env.step({env.agent: LLMAction(content="no summary")})
+    monkeypatch.setenv("MIROFISH_AUDIT_STRICT", "false")
+    runtime.begin_round("twitter", 2)
+    await env.step({env.agent: LLMAction(content="no summary")})
+    await runtime.end_round("twitter", 2, [1])
+    assert env.agent.calls == []  # the rejected action never ran
+    kinds = [r["kind"] for r in runtime.store.events(runtime.run_id, round_num=2, limit=100)]
+    assert "capture_error" in kinds and kinds[-1] == "round_manifest"
+
+
 def test_inputs_are_validated(runtime):
     with pytest.raises(ValueError, match="Duplicate"):
         runtime.record_inputs({"audit_assumptions": [{"id": "A1", "text": "a"}, {"id": "A1", "text": "b"}]})
@@ -284,5 +331,142 @@ async def test_annotator_calls_an_openai_compatible_endpoint_and_retries():
     annotator = Annotator(AnnotatorConfig(base_url="https://llm.test/v1", api_key="k", model="small"), http=http)
     result = await annotator.annotate([{"decision_id": "d1"}], [{"id": "A1", "text": "Volume holds"}], "Enter?")
     assert result[0]["stance"] == 0.4 and len(calls) == 2
-    assert calls[0]["response_format"] == {"type": "json_object"}
+    schema = calls[0]["response_format"]["json_schema"]["schema"]["properties"]["annotations"]
+    assert calls[0]["response_format"]["type"] == "json_schema"
+    assert schema["minItems"] == schema["maxItems"] == 1
+    assert schema["items"]["properties"]["decision_id"]["enum"] == ["d1"]
+    assert schema["items"]["properties"]["assumptions"]["items"]["enum"] == ["A1"]
     await http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_annotator_keeps_partial_batches_and_retries_missing_decisions_alone():
+    calls = []
+
+    def answer(*ids):
+        body = {"annotations": [{"decision_id": i, "main_points": ["Point"], "stance": 0.2, "assumptions": []}
+                                for i in ids]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(body)}}]})
+
+    async def handle(request):
+        sent = [d["decision_id"] for d in json.loads(json.loads(request.content)["messages"][1]["content"]
+                                                     .split("Input:\n", 1)[1])["decisions"]]
+        calls.append(sent)
+        if len(sent) > 1:
+            return answer(sent[0])  # a small model drops the rest of the batch
+        return answer(*sent)
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    annotator = Annotator(AnnotatorConfig(base_url="https://llm.test/v1", api_key="k", model="small"), http=http)
+    result = await annotator.annotate([{"decision_id": "d1"}, {"decision_id": "d2"}, {"decision_id": "d3"}], [])
+    assert [r["decision_id"] for r in result] == ["d1", "d2", "d3"]
+    assert calls == [["d1", "d2", "d3"], ["d2"], ["d3"]]
+    await http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_partial_annotation_records_annotations_and_an_error_for_the_rest(runtime):
+    from mirofish_audit.annotator import PartialAnnotation
+
+    class HalfAnnotator(FakeAnnotator):
+        async def annotate(self, decisions, assumptions, question):
+            first, rest = decisions[0], decisions[1:]
+            raise PartialAnnotation("skipped", [{"decision_id": first["decision_id"], "main_points": ["A"],
+                                                 "stance": 0.0, "assumptions": []}],
+                                    [d["decision_id"] for d in rest])
+
+    runtime.annotator = HalfAnnotator()
+    env = ReasoningEnv()
+    runtime.bind(env, "twitter", tool_factory=Tool)
+    runtime.begin_round("twitter", 1)
+    await env.step({env.agent: post_action()})
+    await env.step({env.agent: post_action()})
+    await runtime.end_round("twitter", 1, [1])
+    events = list(runtime.store.iterate(runtime.run_id))
+    kinds = [r["kind"] for r in events]
+    assert kinds.count("annotation") == 1 and kinds.count("annotation_error") == 1
+    error = next(r for r in events if r["kind"] == "annotation_error")
+    decisions = [r["event_id"] for r in events if r["kind"] == "decision"]
+    assert error["decision_ids"] == decisions[1:] and kinds[-1] == "round_manifest"
+
+
+@pytest.mark.asyncio
+async def test_annotator_retries_the_same_batch_after_a_timeout():
+    calls = []
+
+    async def handle(request):
+        sent = [d["decision_id"] for d in json.loads(json.loads(request.content)["messages"][1]["content"]
+                                                     .split("Input:\n", 1)[1])["decisions"]]
+        calls.append(sent)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("queued too long")
+        body = {"annotations": [{"decision_id": i, "main_points": ["P"], "stance": 0, "assumptions": []} for i in sent]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(body)}}]})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    annotator = Annotator(AnnotatorConfig(base_url="https://llm.test/v1", api_key="k", model="small"), http=http)
+    result = await annotator.annotate([{"decision_id": "d1"}, {"decision_id": "d2"}], [])
+    assert len(result) == 2 and calls == [["d1", "d2"], ["d1", "d2"]]
+    await http.aclose()
+
+
+def test_annotator_timeout_is_configurable(monkeypatch):
+    monkeypatch.setenv("MIROFISH_ANNOTATOR_ENABLED", "true")
+    monkeypatch.setenv("ANNOTATOR_MODEL_NAME", "small")
+    monkeypatch.setenv("LLM_BASE_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setenv("LLM_API_KEY", "k")
+    monkeypatch.setenv("ANNOTATOR_TIMEOUT_SECONDS", "240")
+    assert AnnotatorConfig.from_env().timeout == 240.0
+
+
+@pytest.mark.asyncio
+async def test_annotator_falls_back_to_json_mode_when_schemas_are_rejected():
+    formats = []
+
+    async def handle(request):
+        body = json.loads(request.content)
+        formats.append(body["response_format"]["type"])
+        if body["response_format"]["type"] == "json_schema":
+            return httpx.Response(400, json={"error": "response_format json_schema not supported"})
+        answer = {"annotations": [{"decision_id": "d1", "main_points": ["P"], "stance": 0, "assumptions": []}]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    annotator = Annotator(AnnotatorConfig(base_url="https://llm.test/v1", api_key="k", model="small"), http=http)
+    assert len(await annotator.annotate([{"decision_id": "d1"}], [])) == 1
+    assert len(await annotator.annotate([{"decision_id": "d1"}], [])) == 1
+    assert formats == ["json_schema", "json_object", "json_object"]
+    await http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_decisions_view_joins_outcome_annotation_and_question(runtime):
+    from mirofish_audit import dashboard
+
+    runtime.record_inputs({"audit_question": "Launch the prop AMM?",
+                           "audit_assumptions": [{"id": "A2", "text": "Rivals don't cut fees"}]})
+    runtime.annotator = FakeAnnotator()
+    env = ReasoningEnv()
+    runtime.bind(env, "twitter", tool_factory=Tool)
+    runtime.begin_round("twitter", 1)
+    await env.step({env.agent: post_action()})
+    await runtime.end_round("twitter", 1, [1])
+    view = dashboard.decisions_view(runtime.store, runtime.run_id)
+    assert view["question"] == "Launch the prop AMM?"
+    assert view["assumptions"] == [{"id": "A2", "text": "Rivals don't cut fees"}]
+    [decision] = view["decisions"]
+    assert decision["action"] == "CREATE_POST" and decision["round"] == 1 and decision["entity_uuid"] == "e1"
+    assert decision["content"] == "We will match any fee cut" and decision["decision_summary"] == "Defend flow"
+    assert decision["outcome"]["known"] is True
+    assert decision["annotation"]["stance"] == -0.5 and decision["annotation"]["assumptions"] == ["A2"]
+    assert decision["has_reasoning"] is True
+    assert decision["block"] is None or decision["block"]["index"] == 0
+
+
+def test_block_labels_use_mirofish_world_names():
+    from mirofish_audit.dashboard import _label
+
+    both = [{"platform": "twitter", "round_num": 3, "kind": "decision"}, {"platform": "reddit", "round_num": 3, "kind": "decision"}]
+    assert _label(both) == "Round 3"
+    assert _label([{"platform": "reddit", "round_num": 2, "kind": "decision"}]) == "Round 2 · Topic Community"
+    assert _label([{"platform": "system", "round_num": -1, "kind": "run_start"}]) == "Setup"

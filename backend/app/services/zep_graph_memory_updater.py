@@ -17,6 +17,8 @@ from ..utils.zep import (
     ZEP_INGESTION_WAIT_TIMEOUT_SECONDS,
     call_zep_read_with_retry,
     get_zep_client,
+    graph_backend,
+    ingestion_wait_timeout_seconds,
 )
 
 logger = get_logger('mirofish.zep_graph_memory_updater')
@@ -204,6 +206,12 @@ class AgentActivity:
         return f"performed the {self.action_type} action"
 
 
+def _ingestion_wait_seconds() -> int:
+    if graph_backend() == "graphiti":
+        return ingestion_wait_timeout_seconds()
+    return ZEP_INGESTION_WAIT_TIMEOUT_SECONDS
+
+
 class _DrainDeadlineExceeded(TimeoutError):
     def __init__(self, processed_count: int):
         super().__init__("Zep updater drain deadline elapsed")
@@ -312,7 +320,7 @@ class ZepGraphMemoryUpdater:
     
     def stop(self):
         """Drain the worker, flush tail events, and wait for Cloud ingestion."""
-        deadline = time.time() + ZEP_INGESTION_WAIT_TIMEOUT_SECONDS
+        deadline = time.time() + _ingestion_wait_seconds()
         # Serialize the accepting->closed transition with add_activity's
         # check+enqueue operation. This closes the small race where a producer
         # could enqueue after both the worker and final flush had exited.
@@ -602,7 +610,7 @@ class ZepGraphMemoryUpdater:
             return
 
         if deadline is None:
-            deadline = time.time() + ZEP_INGESTION_WAIT_TIMEOUT_SECONDS
+            deadline = time.time() + _ingestion_wait_seconds()
         while pending:
             if time.time() >= deadline:
                 raise TimeoutError(

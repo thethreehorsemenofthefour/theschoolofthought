@@ -38,6 +38,8 @@ sys.path.insert(0, _backend_dir)
 
 from mirofish_audit.runtime import audit_session
 from mirofish_audit.reasoning import model_config_from_env
+from active_hours import normalize_active_hours
+from agent_memory import limit_agent_memory
 
 # Load the .env file from the project root (contains LLM_API_KEY etc.)
 from dotenv import load_dotenv
@@ -500,7 +502,7 @@ class RedditSimulationRunner:
         candidates = []
         for cfg in agent_configs:
             agent_id = cfg.get("agent_id", 0)
-            active_hours = cfg.get("active_hours", list(range(8, 23)))
+            active_hours = normalize_active_hours(cfg.get("active_hours"))
             activity_level = cfg.get("activity_level", 0.5)
             
             if current_hour not in active_hours:
@@ -545,6 +547,8 @@ class RedditSimulationRunner:
         time_config = self.config.get("time_config", {})
         total_hours = time_config.get("total_simulation_hours", 72)
         minutes_per_round = time_config.get("minutes_per_round", 30)
+        # Hour of day the first round represents (0 = midnight, the original behaviour)
+        start_hour = int(time_config.get("start_hour", 0)) % 24
         total_rounds = (total_hours * 60) // minutes_per_round
         
         # Truncate if a max round count is given
@@ -576,6 +580,7 @@ class RedditSimulationRunner:
             model=model,
             available_actions=self.AVAILABLE_ACTIONS,
         )
+        limit_agent_memory(self.agent_graph)
         
         db_path = self._get_db_path()
         if os.path.exists(db_path):
@@ -643,7 +648,7 @@ class RedditSimulationRunner:
         for round_num in range(total_rounds):
             if _shutdown_event and _shutdown_event.is_set():
                 break
-            simulated_minutes = round_num * minutes_per_round
+            simulated_minutes = start_hour * 60 + round_num * minutes_per_round
             simulated_hour = (simulated_minutes // 60) % 24
             simulated_day = simulated_minutes // (60 * 24) + 1
             

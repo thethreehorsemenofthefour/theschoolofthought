@@ -21,6 +21,7 @@
       </div>
 
       <div class="header-right">
+        <ChainLink :simulation-id="latestSimulationId" />
         <LanguageSwitcher />
         <div class="step-divider"></div>
         <div class="workflow-step">
@@ -35,11 +36,15 @@
       </div>
     </header>
 
+    <!-- This project's simulations: back to their runs, reports and chains -->
+    <ProjectSimulations :project-id="currentProjectId" @latest="id => latestSimulationId = id" />
+
     <!-- Main Content Area -->
     <main class="content-area">
       <!-- Left Panel: Graph -->
       <div class="panel-wrapper left" :style="leftPanelStyle">
-        <GraphPanel 
+        <GraphPanel
+          :simulationId="latestSimulationId"
           :graphData="graphData"
           :loading="graphLoading"
           :currentPhase="currentPhase"
@@ -86,6 +91,8 @@ import Step2EnvSetup from '../components/Step2EnvSetup.vue'
 import { generateOntology, getProject, buildGraph, getTaskStatus, getGraphData } from '../api/graph'
 import { getPendingUpload, clearPendingUpload } from '../store/pendingUpload'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
+import ChainLink from '../components/chain/ChainLink.vue'
+import ProjectSimulations from '../components/ProjectSimulations.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -100,6 +107,7 @@ const stepNames = computed(() => tm('main.stepNames'))
 
 // Data State
 const currentProjectId = ref(route.params.projectId)
+const latestSimulationId = ref(null) // newest simulation of this project, for chain links
 const loading = ref(false)
 const graphLoading = ref(false)
 const error = ref('')

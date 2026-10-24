@@ -21,6 +21,7 @@
       </div>
 
       <div class="header-right">
+        <ChainLink :simulation-id="currentSimulationId" />
         <LanguageSwitcher />
         <div class="step-divider"></div>
         <div class="workflow-step">
@@ -35,11 +36,15 @@
       </div>
     </header>
 
+    <!-- An existing run of this simulation, with its Solana chain -->
+    <RunSummaryBar v-if="currentSimulationId" :simulation-id="currentSimulationId" />
+
     <!-- Main Content Area -->
     <main class="content-area">
       <!-- Left Panel: Graph -->
       <div class="panel-wrapper left" :style="leftPanelStyle">
-        <GraphPanel 
+        <GraphPanel
+          :simulationId="currentSimulationId"
           :graphData="graphData"
           :loading="graphLoading"
           :currentPhase="2"
@@ -71,8 +76,10 @@ import { useRoute, useRouter } from 'vue-router'
 import GraphPanel from '../components/GraphPanel.vue'
 import Step2EnvSetup from '../components/Step2EnvSetup.vue'
 import { getProject, getGraphData } from '../api/graph'
-import { getSimulation, stopSimulation, getEnvStatus, closeSimulationEnv } from '../api/simulation'
+import { getSimulation } from '../api/simulation'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
+import ChainLink from '../components/chain/ChainLink.vue'
+import RunSummaryBar from '../components/chain/RunSummaryBar.vue'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()
@@ -160,15 +167,17 @@ const handleNextStep = (params = {}) => {
     addLog(t('log.useAutoRounds'))
   }
   
-  // Build route params
+  // Build route params. restart=1 asks the run page for a fresh run; the page drops
+  // it from the URL, so refreshing later shows the run instead of restarting it.
   const routeParams = {
     name: 'SimulationRun',
-    params: { simulationId: currentSimulationId.value }
+    params: { simulationId: currentSimulationId.value },
+    query: { restart: '1' }
   }
-  
+
   // Pass a custom round count via query param, if set
   if (params.maxRounds) {
-    routeParams.query = { maxRounds: params.maxRounds }
+    routeParams.query.maxRounds = params.maxRounds
   }
   
   // Navigate to Step 3
@@ -176,69 +185,6 @@ const handleNextStep = (params = {}) => {
 }
 
 // --- Data Logic ---
-
-/**
- * Check for and shut down a running simulation.
- * Going back from Step 3 to Step 2 is treated as exiting the simulation.
- */
-const checkAndStopRunningSimulation = async () => {
-  if (!currentSimulationId.value) return
-  
-  try {
-    // First check whether the simulation environment is alive
-    const envStatusRes = await getEnvStatus({ simulation_id: currentSimulationId.value })
-    
-    if (envStatusRes.success && envStatusRes.data?.env_alive) {
-      addLog(t('log.detectedSimEnvRunning'))
-      
-      // Try to close the simulation environment gracefully
-      try {
-        const closeRes = await closeSimulationEnv({ 
-          simulation_id: currentSimulationId.value,
-          timeout: 10  // 10-second timeout
-        })
-        
-        if (closeRes.success) {
-          addLog(t('log.simEnvClosed'))
-        } else {
-          addLog(t('log.closeSimEnvFailedWithError', { error: closeRes.error || t('common.unknownError') }))
-          // If graceful shutdown fails, force stop
-          await forceStopSimulation()
-        }
-      } catch (closeErr) {
-        addLog(t('log.closeSimEnvException', { error: closeErr.message }))
-        // If graceful shutdown throws, force stop
-        await forceStopSimulation()
-      }
-    } else {
-      // Environment not running, but the process may still be alive; check simulation status
-      const simRes = await getSimulation(currentSimulationId.value)
-      if (simRes.success && simRes.data?.status === 'running') {
-        addLog(t('log.detectedSimRunning'))
-        await forceStopSimulation()
-      }
-    }
-  } catch (err) {
-    // A failed status check shouldn't block the rest of the flow
-    console.warn('Failed to check simulation status:', err)
-  }
-}
-
-/**
- * Force stop the simulation
- */
-const forceStopSimulation = async () => {
-  try {
-    const stopRes = await stopSimulation({ simulation_id: currentSimulationId.value })
-    if (stopRes.success) {
-      addLog(t('log.simForceStopSuccess'))
-    } else {
-      addLog(t('log.forceStopSimFailed', { error: stopRes.error || t('common.unknownError') }))
-    }
-  } catch (err) {
-    addLog(t('log.forceStopSimException', { error: err.message }))
-  }
-}
 
 const loadSimulationData = async () => {
   try {
@@ -293,10 +239,11 @@ const refreshGraph = () => {
 
 onMounted(async () => {
   addLog(t('log.simViewInit'))
-  
-  // Check for and shut down a running simulation (when returning from Step 3)
-  await checkAndStopRunningSimulation()
-  
+
+  // Opening Step 2 no longer stops a live run (it used to, which killed runs opened
+  // from History). The run page's Back button stops the run explicitly, and starting
+  // from here asks for a fresh run.
+
   // Load simulation data
   loadSimulationData()
 })

@@ -338,7 +338,8 @@ def _check_simulation_prepared(simulation_id: str) -> tuple:
         # - completed: run finished, so preparation finished earlier
         # - stopped: stopped, so preparation finished earlier
         # - failed: run failed (but preparation was complete)
-        prepared_statuses = ["ready", "preparing", "running", "completed", "stopped", "failed"]
+        # - stopping: a stop was interrupted (e.g. backend restart); a forced start finishes it
+        prepared_statuses = ["ready", "preparing", "running", "stopping", "completed", "stopped", "failed"]
         if status in prepared_statuses and config_generated:
             # Gather file statistics
             profiles_file = os.path.join(simulation_dir, "reddit_profiles.json")

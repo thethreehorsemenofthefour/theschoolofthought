@@ -140,6 +140,7 @@ async def publish(store: AuditStore, run: str):
         with store.connect() as db:
             db.execute("UPDATE runs SET genesis_hash=?, signer=? WHERE run_id=?", (genesis, signer, run))
         await MemoPublisher(store, run, client).flush()
+        store.set_status(run, "completed")  # flush leaves the run marked "running"
     finally:
         await client.close()
 

@@ -7,7 +7,7 @@
           <span>Simulation</span>
           <select v-model="simulationId" @change="onSimulationChange">
             <option v-if="!simulations.length" value="">No audit trails yet</option>
-            <option v-for="s in simulations" :key="s.simulation_id" :value="s.simulation_id">{{ s.simulation_id }}</option>
+            <option v-for="s in simulations" :key="s.simulation_id" :value="s.simulation_id">{{ s.simulation_id }}{{ s.source === 'testing app' ? ' · testing app' : '' }}</option>
           </select>
         </label>
         <label class="field">
@@ -18,6 +18,8 @@
         </label>
         <label class="live"><input v-model="live" type="checkbox"> Live</label>
         <button class="btn" @click="refreshAll">Refresh</button>
+        <router-link v-if="simulationId && !simulationId.startsWith('test-') && !simulationId.startsWith('demo-')" class="btn"
+                     :to="{ name: 'SimulationRun', params: { simulationId } }">← Back to run</router-link>
       </div>
     </header>
 
@@ -49,6 +51,17 @@
           <a v-if="chain.signer_url && chain.run.signer !== 'none'" :href="chain.signer_url" target="_blank" rel="noopener">{{ short(chain.run.signer) }} ↗</a>
           <span v-else class="v muted">not published</span>
         </div>
+      </section>
+
+      <!-- what the run is deciding, anchored in the setup block -->
+      <section v-if="setupQuestion || Object.keys(setupAssumptions).length" class="decision">
+        <div class="decision-q">
+          <span class="k">Decision under test</span>
+          <p>{{ setupQuestion || 'No question recorded' }}</p>
+        </div>
+        <ul v-if="Object.keys(setupAssumptions).length" class="decision-a">
+          <li v-for="(text, id) in setupAssumptions" :key="id"><span class="assumption">{{ id }}</span>{{ text }}</li>
+        </ul>
       </section>
 
       <!-- the chain -->
@@ -153,7 +166,7 @@
           </div>
           <dl class="facts">
             <div><dt>Who</dt><dd>{{ who(eventDetail.record) }}</dd></div>
-            <div><dt>Where</dt><dd>{{ eventDetail.record.platform }} · round {{ eventDetail.record.round_num }}</dd></div>
+            <div><dt>Where</dt><dd>{{ worldName(eventDetail.record.platform) }} · round {{ eventDetail.record.round_num }}</dd></div>
             <div v-if="eventDetail.record.action"><dt>Action</dt><dd>{{ eventDetail.record.action }}</dd></div>
             <div><dt>Event id</dt><dd><code>{{ short(eventDetail.record.event_id) }}</code></dd></div>
             <div v-if="eventDetail.record.previous_id"><dt>Parent</dt><dd><code>{{ short(eventDetail.record.previous_id) }}</code></dd></div>
@@ -287,6 +300,7 @@ const assumptions = computed(() => {
 })
 const setupAssumptions = ref({})
 const setupAgentNames = ref({})
+const setupQuestion = ref('')
 
 const runDot = computed(() => {
   const s = chain.value?.run?.status
@@ -335,12 +349,15 @@ async function loadSetupAssumptions (batchId) {
     const res = await getBlock(simulationId.value, batchId, runId.value)
     const map = {}
     const names = {}
+    let question = ''
     for (const r of res.data.records) {
       if (r.kind === 'assumption') map[r.assumption_id] = r.text
+      if (r.kind === 'question') question = r.text
       if (r.kind === 'run_start') for (const a of r.agents || []) if (a.name) names[a.agent_id] = a.name
     }
     setupAssumptions.value = map
     setupAgentNames.value = names
+    setupQuestion.value = question
   } catch (e) { /* the setup block is optional context */ }
 }
 
@@ -441,12 +458,19 @@ watch(live, on => { if (on) startTimer() })
 
 onMounted(async () => {
   await refreshAll()
+  // Deep links from the MiroFish screens: ?event=<record id> or ?block=<batch id>
+  try {
+    if (typeof route.query.event === 'string') await selectFromGraph(route.query.event)
+    else if (typeof route.query.block === 'string') await selectBlock(route.query.block)
+  } catch (e) { /* an unknown id just leaves the latest block selected */ }
   scrollStripToEnd()
   startTimer()
 })
 onBeforeUnmount(stopTimer)
 
 // ---- formatting ----
+// MiroFish's names for its two simulated worlds (internal keys twitter/reddit)
+const worldName = p => ({ twitter: 'Info Plaza', reddit: 'Topic Community' }[p] || p)
 const short = h => (h && h.length > 14 ? `${h.slice(0, 6)}…${h.slice(-4)}` : h || '')
 const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : '0%')
 const signed = n => (n === null || n === undefined ? 'n/a' : (n > 0 ? '+' : '') + Number(n).toFixed(2))
@@ -477,7 +501,7 @@ function segments (b) {
 function who (r) {
   if (r.kind === 'annotation') return `annotator → ${agentName(r.subject_agent_id)}`
   if (r.agent_id !== null && r.agent_id !== undefined) return agentName(r.agent_id)
-  return r.platform === 'system' ? 'system' : `${r.platform} system`
+  return r.platform === 'system' ? 'system' : `${worldName(r.platform)} system`
 }
 const agentNames = computed(() => {
   const map = {}
@@ -528,11 +552,15 @@ code, .height, .mode, .hash, .k, .chips button, .tabs button, .kind, .badge, .as
   padding: 14px 28px; border-bottom: 1px solid #000; position: sticky; top: 0; background: #FFF; z-index: 5; }
 .brand { font-family: 'JetBrains Mono', monospace; font-weight: 800; letter-spacing: .08em; color: #000; text-decoration: none; }
 .brand span { color: #FF5722; font-weight: 500; }
-.controls { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
-.field { display: flex; flex-direction: column; gap: 2px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: #666; }
-select { border: 1px solid #000; background: #FFF; padding: 6px 8px; font-size: 12px; min-width: 160px; }
+.controls { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.field { display: flex; flex-direction: column; gap: 2px; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: #666; min-width: 0; max-width: 100%; }
+select { border: 1px solid #000; background: #FFF; padding: 6px 8px; font-size: 12px; min-width: 160px; max-width: 100%; }
+@media (max-width: 720px) {
+  .topbar { position: static; padding: 12px 16px; }
+  .content { padding: 16px 16px 40px; }
+}
 .live { display: flex; align-items: center; gap: 6px; font-size: 12px; padding-bottom: 6px; }
-.btn { border: 1px solid #000; background: #FFF; padding: 7px 12px; font-size: 12px; cursor: pointer; }
+.btn { border: 1px solid #000; background: #FFF; padding: 7px 12px; font-size: 12px; cursor: pointer; color: #000; text-decoration: none; display: inline-flex; align-items: center; }
 .btn:hover:not(:disabled) { background: #000; color: #FFF; }
 .btn.primary { background: #000; color: #FFF; }
 .btn.primary:hover:not(:disabled) { background: #FF5722; border-color: #FF5722; }
@@ -564,6 +592,12 @@ select { border: 1px solid #000; background: #FFF; padding: 6px 8px; font-size: 
 @keyframes pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .dot.sent { animation: none; } }
 
+.decision { border: 1px solid #E0E0E0; padding: 12px 14px; display: grid; grid-template-columns: minmax(220px, 1fr) 2fr; gap: 14px; }
+.decision .k { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: #999; }
+.decision-q p { font-size: 16px; font-weight: 600; margin-top: 4px; }
+.decision-a { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 16px; font-size: 12px; color: #333; }
+.decision-a li { display: flex; gap: 8px; align-items: baseline; }
+@media (max-width: 720px) { .decision { grid-template-columns: 1fr; } }
 .strip-head { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 10px; }
 .strip-head h2 { font-size: 18px; }
 .hint { font-size: 12px; color: #666; flex: 1; min-width: 240px; }

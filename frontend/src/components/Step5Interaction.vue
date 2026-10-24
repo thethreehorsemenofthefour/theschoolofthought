@@ -13,6 +13,7 @@
             </div>
             <h1 class="main-title">{{ reportOutline.title }}</h1>
             <p class="sub-title">{{ reportOutline.summary }}</p>
+            <AuditSummary v-if="simulationId" class="report-audit" :simulation-id="simulationId" />
             <div class="header-divider"></div>
           </div>
 
@@ -73,6 +74,7 @@
             <div class="waiting-ring"></div>
           </div>
           <span class="waiting-text">Waiting for Report Agent...</span>
+          <AuditSummary v-if="simulationId" class="report-audit waiting" :simulation-id="simulationId" />
         </div>
       </div>
 
@@ -269,6 +271,12 @@
                     {{ msg.role === 'user' ? 'You' : (chatTarget === 'report_agent' ? 'Report Agent' : (selectedAgent?.username || 'Agent')) }}
                   </span>
                   <span class="message-time">{{ formatTime(msg.timestamp) }}</span>
+                  <button v-if="msg.auditAgentId != null && interviewRecord(msg)" type="button" class="chain-badge"
+                          :class="interviewRecord(msg).block?.state || 'pending'" title="This answer's INTERVIEW record on Solana"
+                          @click="openAudit(simulationId, { type: 'record', id: interviewRecord(msg).event_id })">
+                    ⛓ {{ interviewRecord(msg).block ? `block #${String(interviewRecord(msg).block.index).padStart(3, '0')}` : 'sealing…' }}
+                  </button>
+                  <span v-else-if="msg.auditAgentId != null && trail.hasTrail.value" class="chain-badge pending" title="Waiting for the interview record">⛓ recording…</span>
                 </div>
                 <div class="message-text" v-html="renderMarkdown(msg.content)"></div>
               </div>
@@ -413,6 +421,8 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AuditSummary from './chain/AuditSummary.vue'
+import { openAudit, useAuditTrail } from '../composables/auditTrail'
 import { chatWithReport, getReport, getAgentLog } from '../api/report'
 import { interviewAgents, getSimulationProfilesRealtime } from '../api/simulation'
 
@@ -422,6 +432,16 @@ const props = defineProps({
   reportId: String,
   simulationId: String
 })
+
+// Interview answers are recorded as INTERVIEW decisions on the audit chain
+const trail = useAuditTrail(computed(() => props.simulationId))
+const interviewRecord = msg => {
+  if (msg.auditAgentId == null || !trail.hasTrail.value) return null
+  const since = (msg.auditSince || 0) - 5000
+  const found = trail.agentDecisions(msg.auditAgentId)
+    .filter(d => d.action === 'INTERVIEW' && Date.parse(d.timestamp) >= since)
+  return found.find(d => d.platform === 'reddit') || found[0] || null
+}
 
 const emit = defineEmits(['add-log', 'update-status'])
 
@@ -727,6 +747,7 @@ const sendToAgent = async (message) => {
     prompt = `Here is our previous conversation:\n${historyContext}\n\nMy new question is: ${message}`
   }
   
+  const requestedAt = Date.now()
   const res = await interviewAgents({
     simulation_id: props.simulationId,
     interviews: [{
@@ -762,8 +783,12 @@ const sendToAgent = async (message) => {
       chatHistory.value.push({
         role: 'assistant',
         content: responseContent,
-        timestamp: new Date().toISOString()
+        timestamp: new Date().toISOString(),
+        // Interviews are audited: link this answer to its INTERVIEW record
+        auditAgentId: agentId,
+        auditSince: requestedAt
       })
+      trail.refresh()
       addLog(t('log.agentReplied', { name: selectedAgent.value.username }))
     } else {
       throw new Error(t('step5.noResponse'))
@@ -962,6 +987,12 @@ watch(() => props.simulationId, (newId) => {
 </script>
 
 <style scoped>
+.chain-badge { margin-left: 8px; font-family: 'JetBrains Mono', monospace; font-size: 10px; border: 1px solid #000; background: #FFF; padding: 1px 6px; cursor: pointer; }
+.chain-badge.finalized { border-color: #2E7D32; color: #2E7D32; }
+.chain-badge.pending { border-style: dashed; color: #999; cursor: default; }
+.chain-badge:hover:not(.pending) { background: #000; color: #FFF; }
+.report-audit { margin: 18px 0 6px; }
+.report-audit.waiting { margin-top: 28px; width: min(720px, 92%); text-align: left; }
 .interaction-panel {
   height: 100%;
   display: flex;

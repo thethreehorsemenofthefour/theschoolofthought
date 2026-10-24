@@ -28,6 +28,24 @@ class CaptureError(RuntimeError):
     """A selected action lacks a valid explicit decision summary."""
 
 
+def _as_list(value):
+    """Small models often send a list as JSON text or as one sentence.
+
+    Returns ``(value, normalized)``. Anything that is not clearly a list of text is
+    returned unchanged so validation still rejects it.
+    """
+    if not isinstance(value, str):
+        return value, False
+    text = value.strip()
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return value, False
+        return (parsed, True) if isinstance(parsed, list) else (value, False)
+    return ([text] if text else []), True
+
+
 def summary_fields(arguments: dict) -> tuple[dict, dict]:
     """Validate audit fields and separate them from platform tool arguments."""
     args = dict(arguments)
@@ -35,6 +53,11 @@ def summary_fields(arguments: dict) -> tuple[dict, dict]:
         key: args.pop(key, None)
         for key in ("decision_summary", "selection_reasons", "salient_observations")
     }
+    normalized = []
+    for key in ("selection_reasons", "salient_observations"):
+        summary[key], changed = _as_list(summary[key])
+        if changed:
+            normalized.append(key)
     if (
         not isinstance(summary["decision_summary"], str)
         or not summary["decision_summary"].strip()
@@ -52,6 +75,9 @@ def summary_fields(arguments: dict) -> tuple[dict, dict]:
         raise CaptureError(
             "Decision summary and action arguments exceed the 1 MiB record limit"
         )
+    if normalized:
+        # Recorded so the trail shows the model's list arrived as text and was decoded.
+        summary["summary_normalized"] = normalized
     return args, summary
 
 

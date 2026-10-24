@@ -9,7 +9,8 @@ from .solana import AuditConfig, SolanaClient, verify_event, verify_record
 
 
 def create_audit_blueprint(data_dir) -> Blueprint:
-    bp = Blueprint("audit", __name__)
+    # "audit" is taken by app/api/audit.py (mounted under /api/simulation).
+    bp = Blueprint("audit_chain", __name__)
 
     def ok(data):
         return jsonify({"success": True, "data": data})
@@ -48,6 +49,16 @@ def create_audit_blueprint(data_dir) -> Blueprint:
     def event(simulation_id, event_id):
         store = dashboard.open_store(data_dir, simulation_id)
         return ok(dashboard.event_view(store, run_id_from(store), event_id))
+
+    @bp.get("/<simulation_id>/chain/full")
+    def chain_full(simulation_id):
+        store = dashboard.open_store(data_dir, simulation_id)
+        return ok(dashboard.chain_full_view(store, run_id_from(store)))
+
+    @bp.get("/<simulation_id>/decisions")
+    def decisions(simulation_id):
+        store = dashboard.open_store(data_dir, simulation_id)
+        return ok(dashboard.decisions_view(store, run_id_from(store)))
 
     @bp.get("/<simulation_id>/graph")
     def graph(simulation_id):

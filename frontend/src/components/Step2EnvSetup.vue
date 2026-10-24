@@ -90,8 +90,8 @@
                 @click="selectProfile(profile)"
               >
                 <div class="profile-header">
-                  <span class="profile-realname">{{ profile.username || 'Unknown' }}</span>
-                  <span class="profile-username">@{{ profile.name || `agent_${idx}` }}</span>
+                  <span class="profile-realname">{{ profile.name || profile.username || 'Unknown' }}</span>
+                  <span class="profile-username">@{{ profile.username || `agent_${idx}` }}</span>
                 </div>
                 <div class="profile-meta">
                   <span class="profile-profession">{{ profile.profession || $t('step2.unknownProfession') }}</span>
@@ -426,7 +426,7 @@
             <span class="step-title">{{ $t('step2.setupComplete') }}</span>
           </div>
           <div class="step-status">
-            <span v-if="phase >= 4" class="badge processing">{{ $t('step1.inProgress') }}</span>
+            <span v-if="phase >= 4" class="badge success">Ready</span>
             <span v-else class="badge pending">{{ $t('common.pending') }}</span>
           </div>
         </div>
@@ -509,8 +509,26 @@
             </Transition>
           </div>
 
+          <!-- What the run will anchor on the local Solana validator -->
+          <div v-if="simulationConfig" class="audit-preview">
+            <div class="audit-preview-head">
+              <span class="section-title">⛓ Anchored on Solana</span>
+              <span class="section-desc">Every agent decision is recorded; each round closes into one block whose Merkle root is written to the local validator.</span>
+            </div>
+            <div v-if="simulationConfig.audit_question" class="audit-q">
+              <span class="audit-k">Decision under test</span>
+              <p>{{ simulationConfig.audit_question }}</p>
+            </div>
+            <ul v-if="simulationConfig.audit_assumptions?.length" class="audit-a">
+              <li v-for="a in simulationConfig.audit_assumptions" :key="a.id"><b>{{ a.id }}</b>{{ a.text }}</li>
+            </ul>
+            <p v-if="!simulationConfig.audit_question" class="section-desc">
+              No decision question was found in the brief, so observer stance tags have nothing to score against. Decisions are still anchored.
+            </p>
+          </div>
+
           <div class="action-group dual">
-            <button 
+            <button
               class="action-btn secondary"
               @click="$emit('go-back')"
             >
@@ -535,8 +553,8 @@
           <div class="modal-header">
           <div class="modal-header-info">
             <div class="modal-name-row">
-              <span class="modal-realname">{{ selectedProfile.username }}</span>
-              <span class="modal-username">@{{ selectedProfile.name }}</span>
+              <span class="modal-realname">{{ selectedProfile.name || selectedProfile.username }}</span>
+              <span class="modal-username">@{{ selectedProfile.username }}</span>
             </div>
             <span class="modal-profession">{{ selectedProfile.profession }}</span>
           </div>
@@ -544,6 +562,18 @@
         </div>
         
         <div class="modal-body">
+          <!-- This agent's decisions in the last run, anchored on Solana -->
+          <div v-if="profileTrail.length" class="profile-chain">
+            <div class="profile-chain-text">
+              <strong>⛓ {{ profileTrail.length }} decisions on Solana</strong>
+              <span>last run · avg stance on the question</span>
+            </div>
+            <StanceMeter :value="profileStance" />
+            <button type="button" class="profile-chain-btn" @click="openAudit(simulationId, { type: 'agent', id: selectedProfile.user_id })">
+              Open decision trail →
+            </button>
+          </div>
+
           <!-- Basic info -->
           <div class="modal-info-grid">
             <div class="info-item">
@@ -634,6 +664,8 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { openAudit, useAuditTrail } from '../composables/auditTrail'
+import StanceMeter from './chain/StanceMeter.vue'
 import {
   prepareSimulation,
   getPrepareStatus,
@@ -775,6 +807,15 @@ const truncateBio = (bio) => {
 const selectProfile = (profile) => {
   selectedProfile.value = profile
 }
+
+// Decisions of the selected agent in the latest audited run (user_id is the agent id)
+const auditTrail = useAuditTrail(computed(() => props.simulationId))
+const profileTrail = computed(() => selectedProfile.value?.user_id != null
+  ? auditTrail.agentDecisions(selectedProfile.value.user_id).filter(d => d.summary_source === 'model') : [])
+const profileStance = computed(() => {
+  const xs = profileTrail.value.map(d => d.annotation?.stance).filter(x => typeof x === 'number')
+  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null
+})
 
 // Auto-start simulation preparation
 const startPrepareSimulation = async () => {
@@ -1102,6 +1143,12 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.profile-chain { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; border: 2px solid #000; box-shadow: 3px 3px 0 #000; padding: 10px 12px; margin-bottom: 16px; }
+.profile-chain-text { display: flex; flex-direction: column; flex: 1; min-width: 160px; }
+.profile-chain-text strong { font-size: 13px; }
+.profile-chain-text span { font-size: 11px; color: #777; }
+.profile-chain-btn { border: 1px solid #000; background: #000; color: #FFF; padding: 7px 10px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.profile-chain-btn:hover { background: #FF5722; border-color: #FF5722; }
 .env-setup-panel {
   height: 100%;
   display: flex;
@@ -2294,6 +2341,22 @@ onUnmounted(() => {
 }
 
 /* Simulation rounds config styles */
+.audit-preview {
+  margin: 16px 0;
+  border: 2px solid #000;
+  box-shadow: 4px 4px 0 #000;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.audit-preview-head { display: flex; flex-direction: column; gap: 4px; }
+.audit-k { font-family: 'JetBrains Mono', monospace; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #FF5722; }
+.audit-q p { font-size: 15px; font-weight: 700; margin-top: 2px; }
+.audit-a { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 4px 14px; font-size: 12px; color: #333; }
+.audit-a li { display: flex; gap: 8px; align-items: baseline; }
+.audit-a b { font-family: 'JetBrains Mono', monospace; font-size: 10px; border: 1px solid #000; padding: 0 4px; flex: none; }
+
 .rounds-config-section {
   margin: 24px 0;
   padding-top: 24px;
