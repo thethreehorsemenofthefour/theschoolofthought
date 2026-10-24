@@ -140,6 +140,8 @@ audit trail. It is updated with each implementation milestone.
 - Added shared provider connection validation and model discovery using the
   existing OpenAI-compatible client. Separate orchestrator and swarm model IDs
   can be selected; empty selections resolve from provider-advertised text models.
+  Gemini discovery removes the resource-name prefix used by its model list and
+  prefers the advertised current Flash alias over a fixed version.
 - A user-supplied Gemini key is stored only in the ignored, owner-only local
   settings file. It is absent from application code, commits, and audit exports.
 - Added automatic persistent local-validator startup and signer funding through

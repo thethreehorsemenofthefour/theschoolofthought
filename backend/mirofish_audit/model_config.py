@@ -73,6 +73,8 @@ async def discover_models(settings):
         models = []
         for model in page.data:
             name = getattr(model, "id", None)
+            if isinstance(name, str) and settings.get("provider", "gemini") == "gemini":
+                name = name.removeprefix("models/")
             if isinstance(name, str) and name.strip() and name not in models:
                 models.append(name)
         if not models:
@@ -85,6 +87,7 @@ async def discover_models(settings):
     except (OpenAIError, httpx.HTTPError) as exc:
         message = {
             401: "Provider authentication failed; check the API key",
+            402: "Provider credits are depleted; add credits or use another API key",
             403: "Provider access was denied; check the API key and model access",
             429: "Provider quota or rate limit was reached",
         }.get(
@@ -117,6 +120,8 @@ def automatic_model(models, provider):
     if not candidates:
         raise ValueError("No text models were advertised; enter model IDs in Settings")
     if provider == "gemini":
+        if "gemini-flash-latest" in candidates:
+            return "gemini-flash-latest"
         stable_flash = [
             name
             for name in candidates

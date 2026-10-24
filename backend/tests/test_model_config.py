@@ -14,7 +14,7 @@ async def test_automatic_models_use_provider_ids_and_share_one_key(monkeypatch):
                 return_value=SimpleNamespace(
                     data=[
                         SimpleNamespace(id="embedding-model"),
-                        SimpleNamespace(id="gemini-fixture-flash"),
+                        SimpleNamespace(id="models/gemini-fixture-flash"),
                         SimpleNamespace(id="gemini-fixture-pro"),
                     ]
                 )
@@ -102,3 +102,16 @@ def test_provider_connection_rejects_missing_keys_and_unsafe_urls(settings):
 def test_only_non_text_models_require_explicit_selection():
     with pytest.raises(ValueError, match="No text models"):
         model_config.automatic_model([{"id": "text-embedding-fixture"}], "gemini")
+
+
+def test_automatic_gemini_selection_prefers_advertised_current_alias():
+    assert (
+        model_config.automatic_model(
+            [
+                {"id": "gemini-old-flash"},
+                {"id": "gemini-flash-latest"},
+            ],
+            "gemini",
+        )
+        == "gemini-flash-latest"
+    )
