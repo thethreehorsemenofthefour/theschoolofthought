@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .lease import AuditLease
+from .local_model import MANAGED_BASE_URL
 from .model_config import create_model_client
 from .records import CaptureError, canonical, digest, summary_fields
 from .solana import PROJECT_ROOT, AuditConfig, MemoPublisher, SolanaClient
@@ -19,6 +20,16 @@ EXPLANATION = (
     "Provide a concise explicit decision_summary, selection_reasons (nonempty string list), "
     "and salient_observations (string list, may be empty). Do not provide private internal "
     "reasoning or an internal chain-of-thought transcript. "
+)
+EXPLANATION_EXAMPLE = {
+    "decision_summary": "Brief explanation of the actual choice",
+    "selection_reasons": ["A stated reason for that choice"],
+    "salient_observations": [],
+}
+RESPONSE_EXAMPLE_MARKER = (
+    "\nUse exactly these envelope field names and list/object types; output and "
+    "member context may have any JSON type. Replace the example values "
+    "with your actual task-specific response; do not copy the placeholders:\n"
 )
 ORCHESTRATOR_PERSONA = (
     "Create the smallest useful team and number of steps for the input, then combine "
@@ -87,13 +98,12 @@ def _parse_plan(value):
             not isinstance(member, dict)
             or not isinstance(member.get("name"), str)
             or not member["name"].strip()
-            or not isinstance(member.get("persona", ""), str)
+            or not isinstance(member.get("persona"), str)
         ):
             raise CaptureError(
                 "Each generated member needs a name and text instructions"
             )
         member["name"] = member["name"].strip()
-        member.setdefault("persona", "")
         canonical(member.get("context"))
     return plan, summary
 
@@ -114,10 +124,26 @@ def _parse_decision(value):
     return action, arguments, summary, value["output"]
 
 
-def _messages(system, data):
+def _messages(system, data, example):
     return [
-        {"role": "system", "content": system},
+        {
+            "role": "system",
+            "content": system
+            + RESPONSE_EXAMPLE_MARKER
+            + json.dumps(example, ensure_ascii=False),
+        },
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+    ]
+
+
+def _request_messages(messages, response_format):
+    if response_format["type"] != "json_schema":
+        return messages
+    # Only the controlled system message owns the example suffix.
+    system = messages[0]
+    return [
+        {**system, "content": system["content"].partition(RESPONSE_EXAMPLE_MARKER)[0]},
+        *messages[1:],
     ]
 
 
@@ -130,6 +156,17 @@ def _planning_prompt(context, rounds):
         "arbitrary JSON context), rounds (positive integer), and the explanation fields. "
         "If requested_rounds is supplied, use that number of steps. " + EXPLANATION,
         {"task": "SPAWN_SWARM", "context": context, "requested_rounds": rounds},
+        {
+            "members": [
+                {
+                    "name": "Task-specific specialist",
+                    "persona": "Instructions tailored to the supplied task",
+                    "context": None,
+                }
+            ],
+            "rounds": 1,
+            **EXPLANATION_EXAMPLE,
+        },
     )
 
 
@@ -149,6 +186,10 @@ def _prompt(member, input_context, step):
             "step": step,
             "input_context": input_context,
         },
+        {
+            "output": "The actual task result; any JSON value is allowed",
+            **EXPLANATION_EXAMPLE,
+        },
     )
 
 
@@ -159,7 +200,68 @@ def _synthesis_prompt(input_context):
         "object with output (any JSON value) and the explanation fields. "
         + EXPLANATION,
         {"task": "SYNTHESIZE", "input_context": input_context},
+        {
+            "output": "The actual final result; any JSON value is allowed",
+            **EXPLANATION_EXAMPLE,
+        },
     )
+
+
+def _response_format(settings, *, planning=False):
+    """Constrain envelopes only on the bundled llama.cpp endpoint."""
+    if (
+        settings.get("provider") != "local"
+        or (settings.get("llm_base_url") or MANAGED_BASE_URL).rstrip("/")
+        != MANAGED_BASE_URL
+    ):
+        return {"type": "json_object"}
+    text = {"type": "string", "minLength": 1}
+    explanation = {
+        "decision_summary": text,
+        "selection_reasons": {"type": "array", "items": text, "minItems": 1},
+        "salient_observations": {"type": "array", "items": text},
+    }
+    if planning:
+        properties = {
+            "members": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": text,
+                        "persona": {"type": "string"},
+                        "context": {},
+                    },
+                    "required": ["name", "persona"],
+                    "additionalProperties": False,
+                },
+            },
+            "rounds": {"type": "integer", "minimum": 1},
+            **explanation,
+        }
+    else:
+        properties = {"output": {}, **explanation}
+    required = list(properties)
+    if not planning:
+        properties.update(
+            action={"type": "string"},
+            action_args={"type": "object", "additionalProperties": True},
+        )
+    # The pinned server reads json_schema.schema; the wrapper must remain.
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "mirofish_plan" if planning else "mirofish_decision",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": False,
+            },
+        },
+    }
 
 
 async def _interruptible(awaitable, stop):
@@ -309,11 +411,14 @@ async def run_test(
             result={"output": decision["output"]},
         )
 
-    async def request(model, messages):
+    async def request(model, messages, *, planning=False):
         nonlocal model_calls
         model_calls += 1
+        response_format = _response_format(settings, planning=planning)
         response = await model_client.chat.completions.create(
-            model=model, messages=messages, response_format={"type": "json_object"}
+            model=model,
+            messages=_request_messages(messages, response_format),
+            response_format=response_format,
         )
         return response.choices[0].message.content
 
@@ -325,6 +430,11 @@ async def run_test(
             **actor_fields(actor, step, input_context),
             reason=reason,
             error_type=type(error).__name__,
+            **(
+                {"validation_error": str(error)}
+                if isinstance(error, CaptureError)
+                else {}
+            ),
         )
         notify("waiting_for_finality", step, "Finalizing the captured failure")
         await publisher.flush(async_stop)
@@ -372,6 +482,7 @@ async def run_test(
                 request(
                     models["orchestrator"],
                     _planning_prompt(options["context"], options.get("rounds")),
+                    planning=True,
                 ),
                 async_stop,
             )
@@ -471,6 +582,11 @@ async def run_test(
                         **actor_fields(member, step, input_context),
                         reason=reason,
                         error_type=type(selected).__name__,
+                        **(
+                            {"validation_error": str(selected)}
+                            if isinstance(selected, CaptureError)
+                            else {}
+                        ),
                     )
                     errors.append(reason)
                     continue

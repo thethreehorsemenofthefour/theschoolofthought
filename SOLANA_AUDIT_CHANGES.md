@@ -160,6 +160,65 @@ audit trail. It is updated with each implementation milestone.
   hosted-model checkbox. Run details use immutable plan/spawn/result records.
 - Provider errors, including depleted credits, are surfaced without exporting
   raw provider exceptions or credentials.
+- Added explicit JSON response examples for the orchestrator, members, and final
+  synthesis after the 1.5B model returned incompatible field names. Required
+  persona instructions now fail validation when omitted instead of being lost.
+  No generation retries or fabricated fallback profiles were added.
+
+## 9. Quantized local inference
+
+- Added an optional managed Qwen2.5-1.5B-Instruct Q4_K_M model, using official
+  Apache-2.0 GGUF weights and the MIT-licensed llama.cpp CPU server. Downloaded
+  tools, weights, licenses, temporary files, and logs stay under `.local`.
+- Added a checksum-pinned asset installer, local-server launcher, and startup
+  helper. The app launcher and job worker start or reuse the managed server at
+  `http://127.0.0.1:8081/v1`; custom endpoints are left to their owner.
+- The managed server binds loopback, runs offline, disables context shifting and
+  internal reasoning, and provides four request slots with 16,384 context tokens
+  each. Both model roles can select the served `local-qwen-1.5b-q4` ID.
+  Its browser CORS policy allows loopback origins without credentials, and its
+  bundled web UI is disabled.
+- Local inference requires no API key. The previously supplied Gemini settings
+  are retained only in an ignored, owner-only local backup; active settings use
+  the local server. Weights and private settings are excluded from Git.
+- Managed inference uses schema-constrained metadata envelopes, retaining any
+  JSON type for output and member context. Actual wire tests demonstrated that
+  the pinned server needs the nested `json_schema.schema` wrapper; a constant
+  test proves enforcement. Other providers retain JSON-object compatibility.
+- Omit example values from managed schema-constrained system prompts to reduce
+  placeholder copying by the small model. User input and member context remain
+  complete, including literal text that matches those examples; regression tests
+  cover both managed and external providers without extra generation calls.
+
+## 10. MiroFish inspection workspace
+
+- Adapted graph/inspector layout ideas from the original `MainView.vue`,
+  `SimulationRunView.vue`, and `GraphPanel.vue`. Original frontend sources remain
+  the reference; the local testing UI reuses its existing dependency-free assets.
+- Added Graph/Split/Inspector controls, actual context-input edges, graph-node
+  selection, and an accessible decision timeline. Visible graph edges are
+  bounded; the export retains the complete relationship data.
+- Made the graph and selected member the two main panes, removed the permanent
+  activity rail and decorative workflow numbering, and consolidated New run,
+  Settings, and Activity into a compact control row.
+- Render generated members and instructions as readable team data, place summary
+  and reasons first, and retain complete JSON under Record details. Empty
+  observations are hidden and failed runs show their actual error.
+- Run labels use a supplied title/task/question when available, while preserving
+  the complete arbitrary input in the immutable record and context inspector.
+
+## 11. Persistent validator history
+
+- Corrected Agave 4.3.2's default 800,000-shred cleanup policy, which removed
+  development blocks after publication. Both startup paths now use the maximum
+  supported `--limit-blockstore-size` threshold to prevent automatic pruning.
+  Zero is not used: pinned source and tests show it deletes eligible history.
+- Added owned-process argument checks and native admin-RPC shutdown/upgrade,
+  retaining the same ledger, genesis, validator identity, signer, and first
+  available block across restart. No old records were changed or reanchored.
+- Documented ledger growth and the inability to recover already-pruned blocks.
+  A fresh local model run after the retention change finalized all nine records
+  in eight transactions; all three decision records verified independently.
 
 ## 9. Merkle anchoring (default)
 
@@ -302,9 +361,10 @@ audit trail. It is updated with each implementation milestone.
   round, who leans which way, assumptions relied on); chat answers link to their
   INTERVIEW records. The chain dashboard accepts `?event=` / `?block=` and links
   back to the run.
-- `scripts/start_local_solana.sh` keeps 5M shreds of ledger history
-  (`SOLANA_LEDGER_SHREDS`). The test validator's default (~10 minutes) pruned
-  audit transactions, so older records could no longer be verified.
+- The local validator must keep its history: with the test validator's default
+  blockstore limit, audit transactions older than about ten minutes were purged
+  and those records could no longer be verified. `scripts/start_local_solana.sh`
+  runs it with `--limit-blockstore-size` set to the maximum.
 - Graphiti relation names that are not short labels (a local model once wrote a
   Chinese paragraph into one) are shown as `RELATES_TO`.
 - The chain views use MiroFish's names for the two simulated worlds (Info Plaza,
@@ -333,6 +393,7 @@ audit trail. It is updated with each implementation milestone.
 | `backend/tests/conftest.py`, `backend/tests/audit_fixtures.py`, `backend/tests/test_audit_*.py`, `backend/tests/test_testing_*.py` | Shared fixtures, audit/app/engine regressions, and opt-in native integration checks |
 | `scripts/project_env.sh`, `scripts/install_local_solana.py`, `scripts/start_local_solana.sh` | Project-local tools, persistent validator, and cache setup |
 | `scripts/benchmark_audit.py` | Offline recording and batching measurements |
+| `scripts/install_local_model.py`, `scripts/start_local_model.sh` | Pinned quantized CPU model installation and managed local inference |
 | `backend/mirofish_audit/test_ui/*`, `scripts/start_test_app.sh` | Local testing UI and launcher |
 | `SOLANA_AUDIT.md`, `SOLANA_AUDIT_CHANGES.md` | Usage documentation and complete change inventory |
 | `backend/mirofish_audit/merkle.py`, `reasoning.py`, `annotator.py` | Merkle anchoring, exposed-reasoning capture, observer-model annotations |
@@ -367,6 +428,23 @@ These are observed results; pending work is not described as successful.
   permissions (`chmod 0o600`) and fail identically on the unmerged branch on
   Windows. All backend sources compile, the dashboard API checks pass and the
   frontend builds.
+- Final standard suite: **314 passed, 4 skipped**. Browser layout checks at
+  320, 768, 1024, and 1440 CSS pixels found no document overflow; the viewport was
+  reset and the two-pane layout was inspected at the user's actual browser size.
+- Real local Q4 run: the orchestrator generated one arithmetic specialist and
+  one step, then synthesized `4`. Exactly three model calls produced nine
+  finalized records in nine self-hosted Solana transactions. All three decision
+  records were independently reconstructed and verified through the app API.
+- Later inspection found the test-validator's default cleanup had removed older
+  blocks, so those development runs can report unavailable on-chain history.
+  Their complete local records remain readable; retention setup is corrected
+  separately rather than claiming that pruned blocks can be recovered.
+- The complete 1,117,320,736-byte quantized model matches its pinned SHA-256.
+  Local native JSON generation, health, discovery, and browser-origin checks
+  passed. No hosted-model credentials were used for this successful run.
+- Managed local-model setup and app integration: **290 passed, 4 skipped**.
+  Ten focused startup tests cover reuse, missing assets, checksum failures,
+  foreign services, cancellation, and offline process arguments.
 - Orchestration changes: **280 passed, 4 skipped**. An in-memory mutation removing
   the model-only/manual-member guard caused three regression cases to fail.
 - Live Gemini model discovery authenticated successfully. Generation attempts
@@ -402,5 +480,6 @@ These are observed results; pending work is not described as successful.
   fixture. These measurements are machine- and payload-dependent.
 - Devnet RPC was reachable, but its faucet returned HTTP 429. Following the
   user's updated instruction, subsequent verification uses the local validator
-  only. The first three implementation commits were pushed; later commits remain
-  local while external service calls are paused.
+  only. GitHub pushes were initially paused with external service calls, then
+  resumed after the user's explicit authorization. Implementation changes are
+  pushed to `feat/solana-decision-audit`; private settings and weights are ignored.

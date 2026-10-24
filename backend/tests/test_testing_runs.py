@@ -455,3 +455,204 @@ def test_depleted_provider_credits_are_actionable_without_exposing_raw_error():
     reason = testing_runs._failure_reason(error)
     assert "credits" in reason and "API key" in reason
     assert "fixture-secret" not in reason
+
+
+def test_generated_plan_cannot_silently_drop_misnamed_persona_instructions():
+    observed = {
+        **SUMMARY,
+        "members": [
+            {"name": "arithmetic", "personaInstructions": "Compute 2 + 2 accurately"}
+        ],
+        "rounds": 1,
+    }
+    with pytest.raises(CaptureError, match="instructions"):
+        testing_runs._parse_plan(observed)
+
+
+@pytest.mark.parametrize("phase", ["planner", "member", "synthesis"])
+def test_each_prompt_includes_an_exact_json_example_accepted_by_its_parser(phase):
+    context = {"context": "Compute 2 + 2", "prior_outputs": []}
+    messages = {
+        "planner": lambda: testing_runs._planning_prompt(context["context"], None),
+        "member": lambda: testing_runs._prompt(
+            {"name": "Arithmetic", "agent_id": 0}, context, 1
+        ),
+        "synthesis": lambda: testing_runs._synthesis_prompt(context),
+    }[phase]()
+    example = json.loads(messages[0]["content"].rsplit("\n", 1)[-1])
+    if phase == "planner":
+        plan, summary = testing_runs._parse_plan(example)
+        assert plan["members"][0]["persona"] and plan["rounds"] > 0
+    else:
+        _action, _arguments, summary, _output = testing_runs._parse_decision(example)
+    assert summary["decision_summary"] and isinstance(
+        summary["selection_reasons"], list
+    )
+    assert isinstance(summary["salient_observations"], list)
+
+
+def test_managed_planning_schema_rejects_the_observed_wrong_field_names_and_types():
+    from jsonschema import ValidationError, validate
+
+    settings = {**SETTINGS, "llm_base_url": "http://127.0.0.1:8081/v1"}
+    response_format = testing_runs._response_format(settings, planning=True)
+    assert response_format["type"] == "json_schema"
+    schema = response_format["json_schema"]["schema"]
+    validate(Model().plan, schema)
+    invalid = [
+        {
+            "members": [{"name": "arithmetic", "personaInstructions": "Compute 2 + 2"}],
+            "rounds": 1,
+            "explanation": "Do arithmetic",
+            "selection_reasons": "",
+            "salient_observations": "",
+        },
+        {**Model().plan, "members": []},
+        {**Model().plan, "rounds": 0},
+        {**Model().plan, "rounds": True},
+        {**Model().plan, "selection_reasons": []},
+    ]
+    for value in invalid:
+        with pytest.raises(ValidationError):
+            validate(value, schema)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [None, False, 0, "free text", [1, False], {"nested": {"anything": [None, 0]}}, 3.5],
+)
+def test_managed_decision_schema_preserves_arbitrary_json_outputs(output):
+    from jsonschema import validate
+
+    response_format = testing_runs._response_format(
+        {"provider": "local", "llm_base_url": "http://127.0.0.1:8081/v1"}
+    )
+    schema = response_format["json_schema"]["schema"]
+    envelope = {
+        **SUMMARY,
+        "output": output,
+        "action": "FREE_ACTION",
+        "action_args": {"arbitrary": [False, None, {"x": 0}]},
+    }
+    validate(envelope, schema)
+    assert json.dumps(testing_runs._parse_decision(envelope)[-1]) == json.dumps(output)
+    assert schema["properties"]["output"] == {}
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"provider": "local", "llm_base_url": "http://127.0.0.1:11434/v1"},
+        {"provider": "local", "llm_base_url": "http://127.0.0.1:8082/v1"},
+        {
+            "provider": "gemini",
+            "llm_base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        },
+        {"provider": "openai-compatible", "llm_base_url": "http://127.0.0.1:8081/v1"},
+    ],
+)
+def test_other_providers_keep_the_existing_json_object_protocol(settings):
+    assert testing_runs._response_format(settings, planning=True) == {
+        "type": "json_object"
+    }
+    assert testing_runs._response_format(settings) == {"type": "json_object"}
+
+
+@pytest.mark.asyncio
+async def test_managed_model_uses_schemas_for_all_phases_without_extra_calls(engine):
+    _chain, client, directory, model = engine
+    result = await testing_runs.run_test(
+        directory,
+        options(),
+        {**SETTINGS, "llm_base_url": "http://127.0.0.1:8081/v1"},
+        lambda _: None,
+        threading.Event(),
+    )
+    assert result["model_calls"] == len(model.requests) == 8
+    for index, request in enumerate(model.requests):
+        response_format = request["response_format"]
+        assert response_format["type"] == "json_schema"
+        required = response_format["json_schema"]["schema"]["required"]
+        assert ("members" in required) is (index == 0)
+        assert ("output" in required) is (index != 0)
+    await client.http.aclose()
+
+
+def test_managed_schema_uses_the_native_b11856_wrapper_not_the_ignored_flat_form():
+    response_format = testing_runs._response_format(
+        {"provider": "local", "llm_base_url": "http://127.0.0.1:8081/v1"}, planning=True
+    )
+    assert "schema" not in response_format
+    assert response_format["json_schema"]["strict"] is True
+    assert response_format["json_schema"]["name"] == "mirofish_plan"
+    assert response_format["json_schema"]["schema"]["type"] == "object"
+
+
+@pytest.mark.asyncio
+async def test_capture_error_retains_static_validator_detail(engine):
+    _chain, client, directory, model = engine
+    model.plan.pop("decision_summary")
+    with pytest.raises(CaptureError):
+        await testing_runs.run_test(
+            directory, options(), SETTINGS, lambda _: None, threading.Event()
+        )
+    store = AuditStore(directory / "audit/audit.sqlite3")
+    record = next(
+        record
+        for record in store.iterate(store.run()["run_id"])
+        if record["kind"] == "capture_error"
+    )
+    assert record["validation_error"] == "decision_summary must be nonempty text"
+    store.close()
+    await client.http.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [True, False])
+async def test_native_wire_omits_only_system_example_values_preserving_context(
+    engine, managed
+):
+    _chain, client, directory, model = engine
+    marker = "\nUse exactly these envelope field names and list/object types; output and member context may have any JSON type. Replace the example values with your actual task-specific response; do not copy the placeholders:\n"
+    original_context = {
+        "task": "Compute 2 + 2",
+        "literal_text": marker + "A stated reason for that choice",
+    }
+    member_context = {"also_literal": marker + "A stated reason for that choice"}
+    model.plan.update(
+        members=[
+            {
+                "name": "Arithmetic",
+                "persona": "Compute accurately",
+                "context": member_context,
+            }
+        ],
+        rounds=1,
+    )
+    settings = {
+        **SETTINGS,
+        "llm_base_url": "http://127.0.0.1:8081/v1"
+        if managed
+        else "http://127.0.0.1:11434/v1",
+    }
+    result = await testing_runs.run_test(
+        directory,
+        options(context=original_context),
+        settings,
+        lambda _: None,
+        threading.Event(),
+    )
+    assert result["model_calls"] == len(model.requests) == 3
+    for request in model.requests:
+        system = request["messages"][0]["content"]
+        assert ("A stated reason for that choice" in system) is (not managed)
+        supplied = json.loads(request["messages"][-1]["content"])
+        actual_context = (
+            supplied["context"]
+            if supplied["task"] == "SPAWN_SWARM"
+            else supplied["input_context"]["context"]
+        )
+        assert actual_context == original_context
+        if supplied["task"] == "MEMBER_DECISION":
+            assert supplied["input_context"]["member_context"] == member_context
+    await client.http.aclose()

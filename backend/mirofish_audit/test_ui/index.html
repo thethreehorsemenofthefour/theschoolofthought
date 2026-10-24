@@ -3,16 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Swarm Audit Test Suite</title>
+  <title>MiroFish · Swarm audit</title>
   <link rel="stylesheet" href="/static/styles.css">
   <script src="/static/app.js" defer></script>
 </head>
-<body>
-  <header>
-    <h1>Swarm Audit Test Suite</h1>
+<body data-view="split">
+  <header class="app-header">
+    <div class="brand-block"><span class="brand">MIROFISH</span><h1>Swarm audit</h1></div>
+    <span id="system-status" role="status">Loading</span>
+    <nav class="view-switcher" aria-label="Workspace layout">
+      <button type="button" data-view="graph" aria-pressed="false">Graph</button>
+      <button type="button" data-view="split" aria-pressed="true">Split</button>
+      <button type="button" data-view="workbench" aria-pressed="false">Inspector</button>
+    </nav>
   </header>
   <p id="notice" role="status" aria-live="polite" hidden></p>
-  <details id="settings-panel">
+  <section class="run-controls" aria-label="Run controls">
+    <div class="control-buttons">
+      <button id="toggle-new-run" type="button" aria-expanded="true" aria-controls="new-run-panel">New run</button>
+      <button id="toggle-settings" type="button" aria-expanded="false" aria-controls="settings-panel">Settings</button>
+      <button id="toggle-activity" type="button" aria-expanded="false" aria-controls="activity-panel">Activity</button>
+    </div>
+    <details id="new-run-panel" class="control-panel" aria-labelledby="toggle-new-run" open>
+      <summary>New run</summary>
+      <form id="run-form"><label for="run-context-input">Context</label><textarea id="run-context-input" rows="4" placeholder="Text or JSON input"></textarea><div class="actions"><button id="start-run" class="primary" type="submit">Start swarm</button></div></form>
+    </details>
+<details id="settings-panel" class="control-panel" aria-labelledby="toggle-settings">
     <summary>Settings</summary>
     <form id="settings-form">
       <div class="form-grid">
@@ -41,38 +57,32 @@
       <pre id="solana-status" aria-live="polite" hidden></pre>
     </form>
   </details>
-  <details open>
-    <summary>New run</summary>
-    <form id="run-form">
-      <label>Context<textarea id="run-context-input" rows="4"></textarea></label>
-      <div class="actions"><button id="start-run" type="submit">Start</button></div>
-    </form>
-  </details>
-  <section aria-labelledby="jobs-heading">
-    <h2 id="jobs-heading">Jobs</h2>
-    <div id="jobs"><p class="muted">No jobs yet.</p></div>
+    <details id="activity-panel" class="control-panel" aria-labelledby="toggle-activity"><summary id="jobs-heading">Activity</summary><div id="jobs"><p class="muted">No jobs yet.</p></div></details>
   </section>
-  <section aria-labelledby="results-heading">
-    <div class="heading-row"><h2 id="results-heading">Results</h2><button id="refresh-runs" type="button">Refresh</button></div>
-    <label>Run<select id="run-select"><option value="">Choose a run</option></select></label>
-    <div id="run-overview" hidden>
-      <p id="run-description"></p>
-      <section id="final-result" aria-labelledby="final-result-heading" hidden>
-        <h3 id="final-result-heading">Result</h3>
-        <pre id="final-output" tabindex="0" aria-label="Final result"></pre>
-      </section>
-      <pre id="run-context-display"></pre>
-      <details><summary>Run details</summary><dl id="run-metadata" class="metadata"></dl></details>
-      <p><a id="download-graph" href="#">Export graph JSON</a></p>
-      <div class="workspace">
-        <aside aria-labelledby="members-heading">
-          <h3 id="members-heading">Members</h3>
+  <main class="app-main">
+    <section class="results-panel" aria-labelledby="results-heading">
+      <h2 id="results-heading" class="visually-hidden">Audit workspace</h2>
+      <div class="results-toolbar"><label class="run-picker">Run<select id="run-select"><option value="">Choose a run</option></select></label><p id="run-description" class="muted"></p><button id="refresh-runs" type="button">Refresh runs</button></div>
+      <div id="run-overview" hidden>
+        <div id="result-split" class="result-split">
+          <section id="graph-panel" class="graph-panel" aria-labelledby="graph-heading">
+            <div class="panel-heading"><h2 id="graph-heading">Decision graph</h2><div class="actions"><button id="refresh-graph" type="button">Refresh</button><a id="download-graph" href="#">Export JSON</a></div></div>
+            <p id="graph-description" class="graph-meta"></p>
+            <div id="graph-container" class="graph-scroll"></div>
+            <div id="graph-selection" class="graph-selection"><p id="graph-selected-summary"></p></div>
+            <details class="run-data"><summary>Run context and metadata</summary><pre id="run-context-display"></pre><p id="run-models" class="muted"></p><dl id="run-metadata" class="metadata"></dl></details>
+          </section>
+          <div class="workbench-panel">
+            <div id="run-error" class="run-error" role="alert" hidden></div>
+            <details id="final-result" hidden><summary id="final-result-heading">Final result</summary><pre id="final-output" tabindex="0" aria-label="Final result"></pre></details>
+        <aside class="member-inspector" aria-labelledby="members-heading">
+          <h2 id="members-heading">Member inspector</h2>
           <label>Member<select id="member-select"></select></label>
-          <dl id="member-details" class="metadata vertical"></dl>
-          <details><summary>Member metadata</summary><pre id="member-json"></pre></details>
+          <details class="member-profile"><summary>Profile and context</summary><dl id="member-details" class="metadata vertical"></dl></details>
+          <details><summary>Identity</summary><pre id="member-json"></pre></details>
         </aside>
-        <article aria-labelledby="decision-heading">
-          <h3 id="decision-heading">Decisions</h3>
+        <article class="decision-inspector" aria-labelledby="decision-heading">
+          <div class="heading-row"><h3 id="decision-heading">Decisions</h3><span id="decision-member" class="muted"></span></div><div id="decision-timeline" class="decision-timeline" aria-label="Decision timeline"></div>
           <div class="step-controls">
             <button id="first-decision" type="button" title="First decision">First</button>
             <button id="previous-decision" type="button" title="Previous decision (left arrow)">Previous</button>
@@ -83,31 +93,30 @@
           <p id="decision-empty" class="muted">Choose a member.</p>
           <div id="decision-content" hidden>
             <h4 id="decision-title"></h4>
-            <dl id="decision-metadata" class="metadata"></dl>
-            <h4>Output</h4><pre id="decision-output" tabindex="0" aria-label="Member output"></pre>
-            <h4>Input context</h4><pre id="decision-input-context" tabindex="0" aria-label="Decision input context"></pre>
             <div class="secondary-info">
               <div><h4>Summary</h4><p id="decision-summary"></p></div>
               <div><h4>Reasons</h4><ul id="selection-reasons"></ul></div>
-              <div><h4>Observations</h4><ul id="salient-observations"></ul></div>
+              <div id="decision-observations"><h4>Observations</h4><ul id="salient-observations"></ul></div>
             </div>
+            <div id="plan-output" hidden><h4>Generated team</h4><p id="plan-steps"></p><ol id="plan-members" class="plan-members"></ol></div>
+            <div id="decision-output-section"><h4>Output</h4><pre id="decision-output" tabindex="0" aria-label="Member output"></pre></div>
+            <details><summary>Input context</summary><pre id="decision-input-context" tabindex="0" aria-label="Decision input context"></pre></details>
             <details><summary>Arguments</summary><pre id="action-arguments"></pre></details>
             <details><summary>Outcomes</summary><div id="decision-outcomes"></div></details>
             <details><summary>Receipts</summary><div id="decision-receipts"></div></details>
             <button id="verify-decision" type="button">Verify on Solana</button>
             <pre id="verification-result" aria-live="polite" hidden></pre>
-            <details><summary>Raw JSON</summary><pre id="raw-decision"></pre></details>
+            <details><summary>Record details</summary><dl id="decision-metadata" class="metadata"></dl><pre id="raw-decision"></pre></details>
           </div>
           <button id="load-more" type="button" hidden>Load more</button>
         </article>
+
+
+          </div>
+        </div>
       </div>
-      <section aria-labelledby="graph-heading">
-        <div class="heading-row"><h3 id="graph-heading">Decision sequence</h3><button id="refresh-graph" type="button">Refresh</button></div>
-        <p id="graph-description"></p>
-        <div id="graph-container" class="graph-scroll"></div>
-      </section>
-    </div>
-    <p id="runs-empty" class="muted">No runs yet.</p>
-  </section>
+      <p id="runs-empty" class="empty-workspace">Loading runs…</p>
+    </section>
+  </main>
 </body>
 </html>

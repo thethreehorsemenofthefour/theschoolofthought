@@ -158,6 +158,11 @@ class Settings:
 
 
 def context_title(context):
+    if isinstance(context, dict):
+        for key in ("title", "task", "question"):
+            if isinstance(context.get(key), str) and context[key].strip():
+                context = context[key]
+                break
     text = (
         context if isinstance(context, str) else json.dumps(context, ensure_ascii=False)
     )
@@ -282,6 +287,7 @@ class Jobs:
                 self.update(identity, allowed)
 
             async def execute():
+                from .local_model import ensure_local_model
                 from .local_solana import ensure_local_solana
                 from .testing_runs import _interruptible
 
@@ -297,6 +303,9 @@ class Jobs:
                     self.update(identity, {"status": "preparing"})
                     config = await ensure_local_solana(
                         workspace=self.settings.workspace, stop=stop
+                    )
+                    await ensure_local_model(
+                        settings, workspace=self.settings.workspace, stop=stop
                     )
                     resolved = await _interruptible(resolve_models(settings), cancelled)
                     self.update(

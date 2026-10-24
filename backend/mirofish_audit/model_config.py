@@ -7,7 +7,7 @@ import httpx
 from openai import AsyncOpenAI, OpenAIError
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-LOCAL_BASE_URL = "http://127.0.0.1:11434/v1"
+LOCAL_BASE_URL = "http://127.0.0.1:8081/v1"
 
 
 def loopback_url(value):

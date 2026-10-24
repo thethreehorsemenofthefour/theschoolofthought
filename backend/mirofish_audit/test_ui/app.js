@@ -69,7 +69,68 @@ function renderSettings(settings) {
   $("swarm-model").value = settings.swarm_model || "";
   $("llm-base-url").value = settings.llm_base_url || "";
   $("llm-api-key").value = "";
-  $("key-status").textContent = settings.llm_api_key_set ? "Key saved." : "No saved key.";
+  $("key-status").textContent = settings.llm_api_key_set ? "Key saved." : settings.provider === "local" && settings.llm_base_url.replace(/\/$/, "") === "http://127.0.0.1:8081/v1" ? "No key required." : "No saved key.";
+}
+
+const controlPanels = [
+  ["toggle-new-run", "new-run-panel"], ["toggle-settings", "settings-panel"], ["toggle-activity", "activity-panel"],
+];
+function openControlPanel(id) {
+  for (const [, panelId] of controlPanels) $(panelId).open = panelId === id;
+}
+for (const [buttonId, panelId] of controlPanels) {
+  $(buttonId).addEventListener("click", () => openControlPanel($(panelId).open ? "" : panelId));
+  $(panelId).addEventListener("toggle", () => $(buttonId).setAttribute("aria-expanded", String($(panelId).open)));
+}
+
+function setView(mode) {
+  const changed = document.body.dataset.view !== mode;
+  document.body.dataset.view = mode;
+  for (const button of document.querySelectorAll(".view-switcher button")) button.setAttribute("aria-pressed", String(button.dataset.view === mode));
+  if (changed && state.graph) window.requestAnimationFrame(renderGraph);
+}
+
+function currentJob() {
+  const followed = state.jobs.find((job) => job.id === state.followJobId);
+  if (followed) return followed;
+  return state.runId ? state.jobs.find((job) => job.run_id === state.runId) : state.jobs.find((job) => !terminalJobs.has(job.status));
+}
+
+function renderStatus() {
+  const job = currentJob();
+  const status = job?.status || state.run?.status || "ready";
+  const labels = {
+    ready: "Ready", queued: "Queued", preparing: "Preparing local runtime", planning: "Creating swarm",
+    running: job?.round ? `Swarm step ${job.round} / ${job.total_rounds || "?"}` : "Preparing run",
+    waiting_for_finality: "Finalizing on Solana", synthesizing: "Combining results",
+    completed: "Completed", stopping: "Stopping", stopped: "Stopped", failed: "Failed",
+    capture_failed: "Capture failed", interrupted: "Interrupted", recovered: "Recovered",
+  };
+  const statusText = labels[status] || status.replaceAll("_", " ");
+  if ($("system-status").textContent !== statusText) $("system-status").textContent = statusText;
+  $("system-status").title = job?.message || "";
+  const error = job?.error || state.run?.error;
+  $("run-error").hidden = !error;
+  if ($("run-error").textContent !== (error || "")) $("run-error").textContent = error || "";
+}
+
+function renderDecisionTimeline() {
+  const timeline = $("decision-timeline");
+  const signature = state.decisions.map((decision) => decision.event_id).join(":");
+  if (timeline.dataset.signature !== signature) {
+    timeline.dataset.signature = signature;
+    timeline.replaceChildren();
+    for (const [index, decision] of state.decisions.entries()) {
+      const label = decision.action === "SPAWN_SWARM" ? "Plan" : decision.action === "SYNTHESIZE" ? "Result" : String(index + 1);
+      const button = element("button", label);
+      button.type = "button";
+      button.title = decision.decision_summary || `Decision ${index + 1}`;
+      button.setAttribute("aria-label", `Open decision ${index + 1}: ${label}`);
+      button.addEventListener("click", () => { state.index = index; renderDecision(); });
+      timeline.append(button);
+    }
+  }
+  for (const [index, button] of [...timeline.children].entries()) button.setAttribute("aria-pressed", String(index === state.index));
 }
 
 function renderJobs() {
@@ -81,10 +142,10 @@ function renderJobs() {
     const heading = element("strong", `${job.id.slice(0, 12)} · ${job.status}`);
     card.append(heading);
     if (job.total_rounds) card.append(element("p", `Step ${job.round ?? 0} / ${job.total_rounds}`));
-    if (job.member_count !== undefined) card.append(element("p", `${job.member_count} swarm members`));
-    if (job.model_calls !== undefined) card.append(element("p", `${job.model_calls} model calls`));
-    if (job.message) card.append(element("p", job.message));
-    if (job.error) card.append(element("p", job.error));
+    if (job.member_count !== undefined) card.append(element("p", `${job.member_count} swarm member${job.member_count === 1 ? "" : "s"}`));
+    if (job.model_calls !== undefined) card.append(element("p", `${job.model_calls} model call${job.model_calls === 1 ? "" : "s"}`));
+    if (job.message) card.append(element("p", job.message, "job-message"));
+    if (job.error) card.append(element("p", job.error, "job-message"));
     const actions = element("div", null, "actions");
     if (job.run_id) {
       const inspect = element("button", "Inspect");
@@ -117,7 +178,8 @@ function renderRunOptions() {
     select.add(new Option(`${name} · ${run.status} · ${run.run_id.slice(0, 8)}`, run.run_id));
   }
   select.value = state.runId;
-  $("runs-empty").hidden = state.runs.length > 0;
+  $("runs-empty").hidden = Boolean(state.runId);
+  $("runs-empty").textContent = state.runs.length ? "Choose a run to inspect, or start a new swarm." : "No runs yet. Enter input to start a swarm.";
 }
 
 async function refreshRuns({ chooseInitial = false } = {}) {
@@ -129,6 +191,7 @@ async function refreshRuns({ chooseInitial = false } = {}) {
     state.jobs = data.jobs || [];
     renderRunOptions();
     renderJobs();
+    renderStatus();
     const followed = state.jobs.find((job) => job.id === state.followJobId);
     if (followed?.run_id) {
       state.followJobId = "";
@@ -145,12 +208,18 @@ async function chooseRun(runId) {
     state.run = null;
     $("run-overview").hidden = true;
     $("run-select").value = "";
+    $("runs-empty").hidden = false;
+    state.members = [];
+    openControlPanel("new-run-panel");
+    renderStatus();
     return;
   }
+  $("new-run-panel").open = false;
   const changed = runId !== state.runId;
   state.version += 1;
   state.runId = runId;
   if (changed) {
+    if ($("result-split").classList.contains("no-graph")) setView("split");
     state.memberKey = "";
     state.decisions = [];
     state.graph = null;
@@ -174,8 +243,12 @@ async function refreshSelectedRun({ force = false } = {}) {
   const publicationActive = ["running", "waiting_for_finality", "publication_pending", "stopping"].includes(state.run.status);
   state.members = data.members || [];
   $("run-overview").hidden = false;
+  $("runs-empty").hidden = true;
+  const modelText = [state.run.orchestrator_model, state.run.swarm_model].filter(Boolean).join(" / ");
+  $("run-models").textContent = modelText;
+  $("run-models").title = modelText;
   $("download-graph").href = runUrl("/graph?download=1");
-  $("run-description").textContent = `${state.run.status} · ${state.run.finalized_records ?? 0}/${state.run.records ?? 0} finalized`;
+  $("run-description").textContent = `${state.run.finalized_records ?? 0}/${state.run.records ?? 0} finalized`;
   $("final-result").hidden = !Object.hasOwn(state.run, "final_output");
   $("final-output").textContent = Object.hasOwn(state.run, "final_output") ? displayValue(state.run.final_output) : "";
   $("run-context-display").textContent = displayValue(runContext(state.run));
@@ -189,7 +262,7 @@ async function refreshSelectedRun({ force = false } = {}) {
   ]);
   const memberSelect = $("member-select");
   memberSelect.replaceChildren();
-  for (const member of state.members) memberSelect.add(new Option(`${member.name || `Member ${member.agent_id}`} · ${member.decision_count ?? 0} decisions`, memberKey(member)));
+  for (const member of state.members) memberSelect.add(new Option(`${member.name || `Member ${member.agent_id}`} · ${member.decision_count ?? 0} decision${member.decision_count === 1 ? "" : "s"}`, memberKey(member)));
   if (!state.members.some((member) => memberKey(member) === state.memberKey)) {
     state.memberKey = state.members[0] ? memberKey(state.members[0]) : "";
     state.decisions = [];
@@ -201,6 +274,7 @@ async function refreshSelectedRun({ force = false } = {}) {
   if (state.memberKey && (force || previousRecords !== state.run.records || publicationChanged || publicationActive)) await loadDecisions({ preserve: true });
   else if (!state.memberKey) renderDecision();
   if (state.graph && (previousRecords !== state.run.records || publicationChanged)) await loadGraph();
+  renderStatus();
 }
 
 function renderMember() {
@@ -266,6 +340,8 @@ function renderReceipts(target, receipts) {
 function renderDecision() {
   const decision = selectedDecision();
   const length = state.decisions.length;
+  $("decision-member").textContent = selectedMember()?.name || "";
+  renderDecisionTimeline();
   $("step-position").textContent = length ? `${state.index + 1} / ${state.total}${state.total > length ? ` (${length} loaded)` : ""}` : "No decisions";
   $("first-decision").disabled = !length || state.index === 0;
   $("previous-decision").disabled = !length || state.index === 0;
@@ -285,8 +361,22 @@ function renderDecision() {
   const outputOutcome = [...(decision.outcomes || [])].reverse().find((outcome) => outcome.result && typeof outcome.result === "object" && Object.hasOwn(outcome.result, "output"));
   $("decision-output").textContent = Object.hasOwn(decision, "output")
     ? displayValue(decision.output) : outputOutcome ? displayValue(outputOutcome.result.output) : "Not recorded.";
+  const plan = decision.action === "SPAWN_SWARM" && decision.output && typeof decision.output === "object" && Array.isArray(decision.output.members) ? decision.output : null;
+  $("plan-output").hidden = !plan;
+  $("decision-output-section").hidden = Boolean(plan);
+  $("plan-members").replaceChildren();
+  if (plan) {
+    const steps = state.run?.total_rounds ?? plan.rounds;
+    $("plan-steps").textContent = `${plan.members.length} member${plan.members.length === 1 ? "" : "s"} · ${steps} step${steps === 1 ? "" : "s"}`;
+    for (const member of plan.members) {
+      const item = element("li");
+      item.append(element("strong", member.name), element("p", member.persona || "No instructions recorded."));
+      $("plan-members").append(item);
+    }
+  }
   $("decision-summary").textContent = decision.decision_summary || "Not recorded.";
   fillList($("selection-reasons"), decision.selection_reasons);
+  $("decision-observations").hidden = !Array.isArray(decision.salient_observations) || !decision.salient_observations.length;
   fillList($("salient-observations"), decision.salient_observations);
   $("action-arguments").textContent = pretty(decision.action_args || {});
   const outcomes = $("decision-outcomes");
@@ -350,20 +440,33 @@ function renderGraph() {
   container.replaceChildren();
   const all = (state.graph?.nodes || []).filter((node) => node.kind === "decision" || node.type === "decision").sort((a, b) => a.sequence - b.sequence);
   const shown = all.slice(0, 250);
-  $("graph-description").textContent = all.length > shown.length ? `${shown.length} / ${all.length} decisions (all in export).` : `${all.length} decisions`;
-  if (!shown.length) { container.append(element("p", "No decisions yet.", "muted")); return; }
+  $("graph-description").textContent = all.length > shown.length ? `${shown.length} / ${all.length} decisions (all in export).` : `${all.length} decision${all.length === 1 ? "" : "s"}`;
+  const error = currentJob()?.error || state.run?.error;
+  const noGraph = !shown.length && Boolean(error);
+  $("graph-panel").hidden = noGraph;
+  $("result-split").classList.toggle("no-graph", noGraph);
+  for (const button of document.querySelectorAll(".view-switcher button")) button.disabled = noGraph && button.dataset.view !== "workbench";
+  if (noGraph && document.body.dataset.view !== "workbench") setView("workbench");
+  if (!shown.length) { container.append(element("p", "No decisions recorded.", "muted")); return; }
   const keys = [...new Set(shown.map(memberKey))];
   const rounds = [...new Set(shown.map((node) => node.round_num ?? 0))].sort((a, b) => a - b);
-  const laneWidth = 170;
-  const width = Math.max(620, 210 + rounds.length * laneWidth);
+  const available = container.clientWidth || 620;
+  const labelWidth = available < 480 ? 125 : 170;
+  const plotStart = labelWidth + 24;
+  const laneWidth = Math.max(68, Math.min(140, (available - plotStart - 28) / Math.max(rounds.length - 1, 1)));
+  const width = Math.max(available, plotStart + (rounds.length - 1) * laneWidth + 28);
   const height = Math.max(150, 65 + keys.length * 78);
   const svg = svgElement("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": "Decisions by member and step" });
-  for (const [column, round] of rounds.entries()) svg.append(svgElement("text", { x: 210 + column * laneWidth, y: 23, class: "graph-label", "text-anchor": "middle" }, `Step ${round}`));
+  for (const [column, round] of rounds.entries()) svg.append(svgElement("text", { x: plotStart + column * laneWidth, y: 23, class: "graph-label", "text-anchor": "middle" }, `Step ${round}`));
+  const positions = new Map();
   for (const [row, key] of keys.entries()) {
     const y = 62 + row * 78;
     const member = state.members.find((candidate) => memberKey(candidate) === key);
-    svg.append(svgElement("text", { x: 9, y: y + 4, class: "graph-label" }, member?.name || `Member ${key.split(":").at(-1)}`));
-    svg.append(svgElement("line", { x1: 185, y1: y, x2: width - 15, y2: y, class: "graph-lane" }));
+    const name = member?.name || `Member ${key.split(":").at(-1)}`;
+    const label = svgElement("text", { x: 0, y: y + 4, class: "graph-label" }, name.length > 20 ? name.slice(0, 19) + "…" : name);
+    label.append(svgElement("title", {}, name));
+    svg.append(label);
+    svg.append(svgElement("line", { x1: labelWidth, y1: y, x2: width - 15, y2: y, class: "graph-lane" }));
     let previous = null;
     const offsets = new Map();
     const members = shown.filter((node) => memberKey(node) === key);
@@ -371,26 +474,39 @@ function renderGraph() {
       const round = node.round_num ?? 0;
       const offset = offsets.get(round) || 0;
       offsets.set(round, offset + 1);
-      const x = 210 + rounds.indexOf(round) * laneWidth + Math.min(offset, 5) * 19;
+      const x = plotStart + rounds.indexOf(round) * laneWidth + Math.min(offset, 5) * 19;
       const pointY = y + (offset > 5 ? 18 * Math.floor(offset / 6) : 0);
+      positions.set(node.event_id || node.id, { x, y: pointY });
       if (previous) svg.append(svgElement("line", { x1: previous.x, y1: previous.y, x2: x, y2: pointY, class: "graph-link" }));
       const point = svgElement("g", { transform: `translate(${x} ${pointY})`, class: "graph-node", tabindex: 0, role: "button", "aria-label": `${member?.name || key}, step ${round}`, "data-event-id": node.event_id || node.id });
       point.append(svgElement("title", {}, `${node.action || "Decision"}: ${node.decision_summary || ""}`));
       point.append(svgElement("circle", { r: 22, class: "graph-hit" }));
       point.append(svgElement("circle", { r: 7, class: "graph-point" }));
-      const inspect = () => chooseMember(key, node.event_id || node.id).catch((error) => showNotice(errorMessage(error), true));
+      const inspect = () => { setView("split"); chooseMember(key, node.event_id || node.id).catch((error) => showNotice(errorMessage(error), true)); };
       point.addEventListener("click", inspect);
       point.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); inspect(); } });
       svg.append(point);
       previous = { x, y: pointY };
     }
   }
+  const inputLinks = (state.graph?.edges || []).filter((edge) => edge.type === "context_input" && positions.has(edge.source) && positions.has(edge.target)).slice(0, 120);
+  for (const edge of inputLinks) {
+    const source = positions.get(edge.source), target = positions.get(edge.target);
+    const middle = (source.x + target.x) / 2;
+    const path = svgElement("path", { d: `M${source.x},${source.y} C${middle},${source.y} ${middle},${target.y} ${target.x},${target.y}`, class: "graph-context", "data-source": edge.source, "data-target": edge.target });
+    path.append(svgElement("title", {}, "Output supplied as input"));
+    svg.insertBefore(path, svg.firstChild);
+  }
+  if (inputLinks.length) $("graph-description").textContent += ` · ${inputLinks.length} input link${inputLinks.length === 1 ? "" : "s"} shown`;
   container.append(svg);
   highlightGraph();
 }
 
 function highlightGraph() {
-  const id = selectedDecision()?.event_id;
+  const decision = selectedDecision();
+  const id = decision?.event_id;
+  $("graph-selected-summary").textContent = decision?.decision_summary || "Choose a node to inspect its decision.";
+  for (const edge of document.querySelectorAll(".graph-context")) edge.classList.toggle("related", edge.dataset.target === id || edge.dataset.source === id);
   for (const node of document.querySelectorAll(".graph-node")) {
     const selected = node.dataset.eventId === id;
     node.classList.toggle("selected", selected);
@@ -406,15 +522,16 @@ async function refreshModels() {
   try {
     const data = await api("/api/models", { method: "POST", body: {} });
     for (const model of data.models || []) $("model-options").append(new Option(model.id, model.id));
-    $("model-status").textContent = data.models?.length ? `${data.models.length} models available.` : "No models returned. Enter a model ID.";
+    $("model-status").textContent = data.models?.length ? `${data.models.length} model${data.models.length === 1 ? "" : "s"} available.` : "No models returned. Enter a model ID.";
   } catch (error) { $("model-status").textContent = errorMessage(error); }
   finally { $("refresh-models").disabled = false; }
 }
 
+for (const button of document.querySelectorAll(".view-switcher button")) button.addEventListener("click", () => setView(button.dataset.view));
 $("provider").addEventListener("change", () => {
   const provider = $("provider").value;
   if (provider === "gemini") $("llm-base-url").value = "https://generativelanguage.googleapis.com/v1beta/openai/";
-  else if (provider === "local") $("llm-base-url").value = "http://127.0.0.1:11434/v1";
+  else if (provider === "local") $("llm-base-url").value = "http://127.0.0.1:8081/v1";
   else $("llm-base-url").value = "";
   $("llm-api-key").value = "";
   $("orchestrator-model").value = "";
@@ -469,7 +586,8 @@ $("run-form").addEventListener("submit", async (event) => {
       context: contextValue($("run-context-input").value),
     } });
     state.followJobId = data.job.id;
-    showNotice(`Run queued: ${data.job.id.slice(0, 12)}.`);
+    $("new-run-panel").open = false;
+    showNotice("");
     await refreshRuns();
   } catch (error) { showNotice(errorMessage(error), true); }
   finally { $("start-run").disabled = false; }
@@ -508,7 +626,7 @@ document.addEventListener("keydown", (event) => {
 async function initialize() {
   try {
     renderSettings((await api("/api/settings")).settings);
-    if (!state.settings.llm_api_key_set && state.settings.provider !== "local") $("settings-panel").open = true;
+    if (!state.settings.llm_api_key_set && state.settings.provider !== "local") openControlPanel("settings-panel");
   }
   catch (error) { showNotice(errorMessage(error), true); }
   try { await refreshRuns({ chooseInitial: true }); }
