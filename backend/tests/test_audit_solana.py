@@ -4,12 +4,11 @@ import json
 
 import httpx
 import pytest
+from mirofish_audit.solana import AuditConfig, MemoPublisher, SolanaClient, verify_event
+from mirofish_audit.store import AuditStore
 from solders.hash import Hash
 from solders.keypair import Keypair
 from solders.transaction import Transaction
-
-from mirofish_audit.solana import AuditConfig, MemoPublisher, SolanaClient, verify_event
-from mirofish_audit.store import AuditStore
 
 
 class Chain:
@@ -33,10 +32,27 @@ class Chain:
         elif method == "getBalance":
             result = {"value": 1_000_000}
         elif method == "getLatestBlockhash":
-            result = {"value": {"blockhash": str(Hash.new_unique()), "lastValidBlockHeight": self.height + 10}}
+            result = {
+                "value": {
+                    "blockhash": str(Hash.new_unique()),
+                    "lastValidBlockHeight": self.height + 10,
+                }
+            }
         elif method == "getSignatureStatuses":
-            result = {"value": [{"confirmationStatus": "finalized" if self.finalize else "confirmed",
-                                 "slot": 100, "err": None} if s in self.transactions else None for s in params[0]]}
+            result = {
+                "value": [
+                    {
+                        "confirmationStatus": "finalized"
+                        if self.finalize
+                        else "confirmed",
+                        "slot": 100,
+                        "err": None,
+                    }
+                    if s in self.transactions
+                    else None
+                    for s in params[0]
+                ]
+            }
         elif method == "getBlockHeight":
             result = self.height
         elif method == "sendTransaction":
@@ -49,8 +65,18 @@ class Chain:
                 self.timeout_after_send = False
                 raise httpx.ReadTimeout("simulated ambiguous send")
         elif method == "getTransaction":
-            result = {"transaction": [base64.b64encode(self.transactions[params[0]]).decode(), "base64"],
-                      "meta": {"err": None}, "slot": 100} if self.history else None
+            result = (
+                {
+                    "transaction": [
+                        base64.b64encode(self.transactions[params[0]]).decode(),
+                        "base64",
+                    ],
+                    "meta": {"err": None},
+                    "slot": 100,
+                }
+                if self.history
+                else None
+            )
         else:
             raise AssertionError(method)
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
@@ -72,15 +98,24 @@ def network(tmp_path):
 @pytest.mark.asyncio
 async def test_actual_signed_memos_finalize_and_verify(network):
     chain, client, store, run = network
-    event = store.append(run, "decision", decision_summary="支持 the proposal 🌍",
-                         selection_reasons=["The cost is lower"], salient_observations=[])
+    event = store.append(
+        run,
+        "decision",
+        decision_summary="支持 the proposal 🌍",
+        selection_reasons=["The cost is lower"],
+        salient_observations=[],
+    )
     assert await client.preflight() == (chain.genesis, str(client.keypair.pubkey()))
     await MemoPublisher(store, run, client).flush()
     assert store.status(run)["finalized_records"] == 1
-    assert (await verify_event(store, run, event["event_id"], client))["status"] == "verified"
+    assert (await verify_event(store, run, event["event_id"], client))[
+        "status"
+    ] == "verified"
     assert all(len(wire) <= 1232 for wire in chain.transactions.values())
     chain.history = False
-    assert (await verify_event(store, run, event["event_id"], client))["status"] == "unavailable"
+    assert (await verify_event(store, run, event["event_id"], client))[
+        "status"
+    ] == "unavailable"
     await client.http.aclose()
 
 
@@ -96,7 +131,9 @@ async def test_ambiguous_send_recovers_without_duplicate_transaction(network):
 
 
 @pytest.mark.asyncio
-async def test_confirmed_does_not_release_and_restart_reuses_signed_transaction(network):
+async def test_confirmed_does_not_release_and_restart_reuses_signed_transaction(
+    network,
+):
     chain, client, store, run = network
     chain.finalize = False
     store.append(run, "decision", decision_summary="Wait for finality")
@@ -141,6 +178,11 @@ async def test_expired_unsigned_delivery_gets_new_signature(network):
     await publisher.flush()
     assert old not in chain.transactions
     with store.connect() as db:
-        assert db.execute("SELECT state FROM transactions WHERE signature=?", (old,)).fetchone()[0] == "expired"
+        assert (
+            db.execute(
+                "SELECT state FROM transactions WHERE signature=?", (old,)
+            ).fetchone()[0]
+            == "expired"
+        )
     assert store.status(run)["pending_records"] == 0
     await client.http.aclose()

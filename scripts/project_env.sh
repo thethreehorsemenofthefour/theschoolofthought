@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Source this file before setup, tests, or local development.
+task_project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+mkdir -p "$task_project_root/.local/tmp" "$task_project_root/.local/cache"
+export TMPDIR="$task_project_root/.local/tmp"
+export XDG_CACHE_HOME="$task_project_root/.local/cache"
+export UV_CACHE_DIR="$task_project_root/.local/cache/uv"
+export UV_PYTHON_INSTALL_DIR="$task_project_root/.local/python"
+export UV_PROJECT_ENVIRONMENT="$task_project_root/.local/backend-venv"
+export PYTHONPYCACHEPREFIX="$task_project_root/.local/cache/pyc"
+export HF_HOME="$task_project_root/.local/cache/huggingface"
+export TIKTOKEN_CACHE_DIR="$task_project_root/.local/cache/tiktoken"
+export CAMEL_LOG_DIR="$task_project_root/.local/logs/camel"
+export MPLCONFIGDIR="$task_project_root/.local/cache/matplotlib"
+export PYTHONPATH="$task_project_root/backend${PYTHONPATH:+:$PYTHONPATH}"

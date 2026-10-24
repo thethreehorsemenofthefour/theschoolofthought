@@ -2,13 +2,18 @@
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 
 def canonical(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True,
-                      separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
 
 
 def digest(value: Any) -> str:
@@ -16,7 +21,7 @@ def digest(value: Any) -> str:
 
 
 def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class CaptureError(RuntimeError):
@@ -26,29 +31,50 @@ class CaptureError(RuntimeError):
 def summary_fields(arguments: dict) -> tuple[dict, dict]:
     """Validate audit fields and separate them from platform tool arguments."""
     args = dict(arguments)
-    summary = {key: args.pop(key, None) for key in (
-        "decision_summary", "selection_reasons", "salient_observations")}
-    if not isinstance(summary["decision_summary"], str) or not summary["decision_summary"].strip():
+    summary = {
+        key: args.pop(key, None)
+        for key in ("decision_summary", "selection_reasons", "salient_observations")
+    }
+    if (
+        not isinstance(summary["decision_summary"], str)
+        or not summary["decision_summary"].strip()
+    ):
         raise CaptureError("decision_summary must be nonempty text")
     for key in ("selection_reasons", "salient_observations"):
         items = summary[key]
-        if not isinstance(items, list) or any(not isinstance(x, str) or not x.strip() for x in items):
+        if not isinstance(items, list) or any(
+            not isinstance(x, str) or not x.strip() for x in items
+        ):
             raise CaptureError(f"{key} must be a list of nonempty strings")
     if not summary["selection_reasons"]:
         raise CaptureError("selection_reasons must contain at least one stated reason")
-    canonical(summary)
+    if len(canonical(arguments)) > 1024 * 1024:
+        raise CaptureError(
+            "Decision summary and action arguments exceed the 1 MiB record limit"
+        )
     return args, summary
 
 
 def target_references(platform: str, action: str, args: dict) -> list[dict]:
     """References are explicit targets, not inferred psychological influence."""
     references = []
-    for key, kind in (("post_id", "post"), ("quoted_id", "post"),
-                      ("comment_id", "comment"), ("followee_id", "agent"),
-                      ("follow_id", "agent"), ("mutee_id", "agent")):
+    for key, kind in (
+        ("post_id", "post"),
+        ("quoted_id", "post"),
+        ("comment_id", "comment"),
+        ("followee_id", "agent"),
+        ("follow_id", "agent"),
+        ("mutee_id", "agent"),
+    ):
         if args.get(key) is not None:
-            references.append({"platform": platform, "kind": kind, "id": str(args[key]),
-                               "relation": action.lower()})
+            references.append(
+                {
+                    "platform": platform,
+                    "kind": kind,
+                    "id": str(args[key]),
+                    "relation": action.lower(),
+                }
+            )
     return references
 
 
@@ -64,3 +90,18 @@ def graph_edges(record: dict):
     for ref in record.get("source_references", []):
         target = f"{ref['kind']}:{record['run_id']}:{ref['platform']}:{ref['id']}"
         yield {"source": event_id, "target": target, "type": ref["relation"]}
+    for key, kind in (
+        ("post_id", "post"),
+        ("new_post_id", "post"),
+        ("comment_id", "comment"),
+    ):
+        result = record.get("result", {})
+        if isinstance(result, dict) and result.get(key) is not None:
+            yield {
+                "source": event_id,
+                "target": f"{kind}:{record['run_id']}:{record['platform']}:{result[key]}",
+                "type": "produced"
+                if record.get("action")
+                in ("CREATE_POST", "CREATE_COMMENT", "QUOTE_POST")
+                else "references",
+            }

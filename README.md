@@ -93,6 +93,10 @@ Click the image to watch MiroFish's deep prediction of the lost ending based on 
 
 ## 🚀 Quick Start
 
+This fork adds a self-hosted Solana decision audit trail. See
+[setup, APIs, and recovery](./SOLANA_AUDIT.md) and the separate
+[inventory of changes from upstream](./SOLANA_AUDIT_CHANGES.md).
+
 ### Option 1: Source Code Deployment (Recommended)
 
 #### Prerequisites

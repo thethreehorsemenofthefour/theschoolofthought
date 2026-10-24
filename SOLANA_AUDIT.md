@@ -1,0 +1,152 @@
+# Self-hosted Solana decision audit
+
+This fork records agents' explicit high-level explanations, stated reasons,
+salient observations, selected actions, and outcomes. Summaries are requested
+alongside the ordinary tool call; there is no separate summarization request.
+Private provider reasoning fields and internal reasoning transcripts are not
+collected. See [the complete change inventory](SOLANA_AUDIT_CHANGES.md).
+
+## Local setup
+
+Run commands from the repository root. The environment script places virtual
+environments, Python downloads, caches, temporary files, and logs in `.local/`.
+
+```bash
+source scripts/project_env.sh
+# Dependencies and the pinned validator are already installed in this checkout.
+# For a fresh checkout, provision dependencies and the validator before going offline:
+# uv sync --project backend --extra dev --locked --python 3.12
+# python scripts/install_local_solana.py
+
+# Terminal 1: resumes the existing project-local ledger; never resets by default.
+bash scripts/start_local_solana.sh
+
+# Terminal 2:
+source scripts/project_env.sh
+# Create a signer once. This refuses to overwrite an existing key.
+.local/backend-venv/bin/python -m mirofish_audit.cli keygen
+.local/backend-venv/bin/python -m mirofish_audit.cli airdrop
+.local/backend-venv/bin/python -m mirofish_audit.cli check
+.local/backend-venv/bin/python -m mirofish_audit.cli smoke .local/smoke-local
+```
+
+The default RPC is `http://127.0.0.1:8899`. The local validator provides its own
+test-SOL faucet; auditing and verification require no hosted Solana service.
+The signer created for this checkout already exists in
+`.local/solana/payer.json`; it is ignored by Git and readable only by its owner.
+The smoke command uses clearly labelled synthetic records, waits for finality,
+then independently verifies their signed transactions and recovered text.
+
+The installer pins Agave v4.3.2 and checks the official release archive's SHA-256.
+It supports Linux x86_64. An existing validator on another platform can be used
+through `SOLANA_TEST_VALIDATOR_BIN`. The installer downloads only when its
+archive is absent; it is not called automatically by the application.
+
+## Configuration and guarantees
+
+| Variable | Default / purpose |
+| --- | --- |
+| `MIROFISH_AUDIT_ENABLED` | `true`; new simulation starts validate the audit setup |
+| `SOLANA_RPC_URL` | `http://127.0.0.1:8899`; accepts a self-hosted RPC endpoint |
+| `SOLANA_KEYPAIR_PATH` | `.local/solana/payer.json`, relative to this repository |
+| `SOLANA_COMMITMENT` | `finalized`; weaker settings are rejected |
+| `SOLANA_EXPECTED_GENESIS_HASH` | Optional cluster pin, checked at startup |
+
+Both platforms finish a round before its publication checkpoint. Agents remain
+concurrent within the round. No platform begins the next round until all its
+predecessor round's records have finalized. Empty rounds also participate.
+Initial events, explicit abstentions, tool failures, and interviews are covered.
+Interview callers receive the ordinary answer after publication completes.
+
+Missing summaries prevent the affected action from executing and fail capture.
+RPC outages or fee shortages during publication keep the round waiting, with a
+durable outbox and bounded retry backoff. Stop requests preserve pending work.
+The backend will not mark a normally exited audited process complete unless its
+final run manifest has finalized. `audit/status` explains waiting or failed work.
+
+Each simulation keeps `audit/audit.sqlite3`. Events are append-only, content
+addressed with SHA-256, and linked to the preceding event for the same agent and
+platform. Round manifests identify participants, counts, and ordered event
+digests. The final manifest seals the run's count and platform checkpoints.
+The application's signer attests records attributed to simulated agents;
+individual agents do not have independent wallets.
+
+Explicit `MIROFISH_AUDIT_ENABLED=false` is a legacy/offline opt-out. Such runs
+are unaudited and must not be presented as blockchain-backed. Existing saved
+simulations remain readable. The existing LLM and Zep integrations are unchanged;
+the integration tests use deterministic local model fixtures without calling
+external model, embedding, graph, or Solana services.
+
+## On-chain format and efficiency
+
+SPL Memo instruction data contains complete canonical JSON records, compressed
+losslessly with zlib and encoded as base64. No external content URI is needed.
+The envelope is `MFA1:<sha256>:<part-index-hex>:<part-count-hex>:<payload>`.
+Memos are at most 400 ASCII bytes. Two memos fit in a signed legacy transaction;
+serialized transactions are checked against the 1,232-byte legacy limit.
+Normal Solana preflight remains enabled, including compute checks.
+
+The outbox groups up to 100 events or approximately 64 KiB of event content per
+batch and permits four outstanding transactions. Status polling is batched.
+Signed bytes and signatures are persisted before submission. An ambiguous send
+rebroadcasts the same bytes. Expired transactions are replaced only after expiry
+and another historical status check; recovered events retain their original IDs.
+
+Keep RPC transaction history enabled on a self-hosted cluster. Preserve the
+ledger and the audit database together. A validator reset changes cluster
+identity and is not a recovery path. If history has been pruned, verification
+returns `unavailable`, not `verified`. Local records and receipts remain intact.
+
+## Read APIs and sentiment preparation
+
+All routes use the existing `/api/simulation/<simulation_id>/audit` prefix.
+`run_id` selects an older run; omission selects the latest. Status includes a
+short run inventory.
+
+| Method and route | Result |
+| --- | --- |
+| `GET /status` | Cluster, signer, counts, waiting checkpoint, capture errors, and publication status |
+| `GET /events` | Cursor pagination; `agent_id`, `platform`, `round`, `limit` filters; transaction receipts |
+| `GET /graph` | Streamed JSON snapshot with `nodes`, typed `edges`, and `publications` |
+| `GET /events/<event_id>/verify` | Independent signed-transaction and content verification |
+
+Verification returns `verified`, `pending`, `mismatch`, or `unavailable`.
+Malformed queries return 400 and missing simulations/runs/events return 404.
+The existing run-status response also includes audit status.
+
+Graph event nodes preserve source language, agent IDs, entity UUIDs, platform,
+round, timestamps, summary provenance, action arguments, outcomes, and content
+hashes. Agent and referenced post/comment nodes make interaction edges resolvable.
+`precedes` describes chronology; interaction edges describe actual targets, not
+inferred psychological influence. Later sentiment results should reference
+`event_id` and entity UUID, with their own model/version metadata, rather than
+editing anchored records. No sentiment labels are invented by this change.
+
+## Recovery and tests
+
+Stop the simulation producer before recovering; OS-owned leases prevent a live
+producer and recovery process from publishing concurrently.
+
+```bash
+source scripts/project_env.sh
+.local/backend-venv/bin/python -m mirofish_audit.cli recover \
+  backend/uploads/simulations/SIMULATION_ID --run-id RUN_UUID
+.local/backend-venv/bin/python -m mirofish_audit.cli export \
+  backend/uploads/simulations/SIMULATION_ID --run-id RUN_UUID \
+  > .local/decision-graph.json
+
+.local/backend-venv/bin/python -m pytest backend/tests -q \
+  -o cache_dir=.local/cache/pytest --basetemp=.local/tmp/pytest
+RUN_LOCAL_SOLANA_TESTS=1 .local/backend-venv/bin/python -m pytest \
+  backend/tests/test_audit_native_integration.py -q \
+  -o cache_dir=.local/cache/pytest-native --basetemp=.local/tmp/pytest-native
+```
+
+Recovery republishes pending records and explicitly records unknown outcomes for
+decisions whose producer exited before saving a result. It never re-executes the
+action or pretends to restore agent runtime memory. A recovered interrupted run
+is labelled `recovered`, not successfully completed. A new run can then begin.
+
+Native integration tests execute the actual Twitter, Reddit, and parallel
+runners with OASIS/CAMEL and a local validator. They compare audited and baseline
+model-call counts and check that multiple initial posts are preserved.

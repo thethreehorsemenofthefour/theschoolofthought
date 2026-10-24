@@ -88,10 +88,10 @@ class AgentCapture:
             result = await invoke(**clean)
         except BaseException as exc:
             self.append(
-                "outcome",
+                "outcome_unknown",
                 decision_id=decision["event_id"],
                 action=name.upper(),
-                success=False,
+                success=None,
                 error_type=type(exc).__name__,
             )
             raise
@@ -171,7 +171,7 @@ class AgentCapture:
                     data = json.loads(text)
                     answer = data.pop("answer")
                     if not isinstance(answer, str):
-                        raise ValueError("answer must be text")
+                        raise TypeError("answer must be text")
                     _, summary = summary_fields(data)
                 except (ValueError, KeyError, TypeError, AttributeError) as exc:
                     self.fail(

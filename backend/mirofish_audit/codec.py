@@ -23,9 +23,11 @@ def encode_batch(records: list[dict]) -> tuple[str, list[str]]:
     # Fixed-width part numbers keep the chunk capacity independent of count.
     header_size = len(f"{PREFIX}:{batch_id}:00000000:00000000:")
     capacity = MEMO_BYTES - header_size
-    parts = [encoded[i:i + capacity] for i in range(0, len(encoded), capacity)]
-    return batch_id, [f"{PREFIX}:{batch_id}:{i:08x}:{len(parts):08x}:{part}"
-                      for i, part in enumerate(parts)]
+    parts = [encoded[i : i + capacity] for i in range(0, len(encoded), capacity)]
+    return batch_id, [
+        f"{PREFIX}:{batch_id}:{i:08x}:{len(parts):08x}:{part}"
+        for i, part in enumerate(parts)
+    ]
 
 
 def decode_batch(memos: list[str], *, max_bytes: int = 8 * 1024 * 1024) -> list[dict]:
@@ -45,7 +47,9 @@ def decode_batch(memos: list[str], *, max_bytes: int = 8 * 1024 * 1024) -> list[
         chunks[index] = chunk
     if not chunks or len(chunks) != count:
         raise ValueError("missing memo chunks")
-    compressed = base64.b64decode("".join(chunks[i] for i in range(count)), validate=True)
+    compressed = base64.b64decode(
+        "".join(chunks[i] for i in range(count)), validate=True
+    )
     inflater = zlib.decompressobj()
     try:
         raw = inflater.decompress(compressed, max_bytes + 1)
@@ -57,5 +61,5 @@ def decode_batch(memos: list[str], *, max_bytes: int = 8 * 1024 * 1024) -> list[
         raise ValueError("batch content mismatch")
     records = json.loads(raw)
     if not isinstance(records, list):
-        raise ValueError("batch must be an array")
+        raise TypeError("batch must be an array")
     return records

@@ -1906,10 +1906,10 @@ def get_run_status(simulation_id: str):
                 }
             })
         
-        return jsonify({
-            "success": True,
-            "data": run_state.to_dict()
-        })
+        from mirofish_audit.read import read_status as read_audit_status
+        data = run_state.to_dict()
+        data["audit"] = read_audit_status(os.path.join(SimulationRunner.RUN_STATE_DIR, simulation_id))
+        return jsonify({"success": True, "data": data})
         
     except Exception as e:
         logger.error(f"获取运行状态失败: {str(e)}")

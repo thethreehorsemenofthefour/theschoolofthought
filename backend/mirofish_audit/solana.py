@@ -16,6 +16,7 @@ from solders.pubkey import Pubkey
 from solders.transaction import Transaction, VersionedTransaction
 
 from .codec import PREFIX, decode_batch
+from .lease import AuditLease
 from .records import digest
 from .store import AuditStore
 
@@ -25,7 +26,7 @@ MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
 
 @dataclass(frozen=True)
 class AuditConfig:
-    rpc_url: str = "https://api.devnet.solana.com"
+    rpc_url: str = "http://127.0.0.1:8899"
     keypair_path: Path = PROJECT_ROOT / ".local/solana/payer.json"
     expected_genesis_hash: str | None = None
     poll_seconds: float = 2.0
@@ -34,9 +35,12 @@ class AuditConfig:
     @classmethod
     def from_env(cls):
         path = Path(os.environ.get("SOLANA_KEYPAIR_PATH", ".local/solana/payer.json"))
-        config = cls(rpc_url=os.environ.get("SOLANA_RPC_URL", cls.rpc_url),
-                     keypair_path=path if path.is_absolute() else PROJECT_ROOT / path,
-                     expected_genesis_hash=os.environ.get("SOLANA_EXPECTED_GENESIS_HASH") or None)
+        config = cls(
+            rpc_url=os.environ.get("SOLANA_RPC_URL", cls.rpc_url),
+            keypair_path=path if path.is_absolute() else PROJECT_ROOT / path,
+            expected_genesis_hash=os.environ.get("SOLANA_EXPECTED_GENESIS_HASH")
+            or None,
+        )
         if urlparse(config.rpc_url).scheme not in ("http", "https"):
             raise ValueError("SOLANA_RPC_URL must be an HTTP(S) URL")
         if os.environ.get("SOLANA_COMMITMENT", "finalized") != "finalized":
@@ -66,9 +70,13 @@ class SolanaClient:
     def keypair(self):
         if self._keypair is None:
             try:
-                self._keypair = Keypair.from_bytes(bytes(json.loads(self.config.keypair_path.read_text())))
+                self._keypair = Keypair.from_bytes(
+                    bytes(json.loads(self.config.keypair_path.read_text()))
+                )
             except (OSError, ValueError, TypeError) as exc:
-                raise ValueError("SOLANA_KEYPAIR_PATH must identify a readable Solana JSON keypair") from exc
+                raise ValueError(
+                    "SOLANA_KEYPAIR_PATH must identify a readable Solana JSON keypair"
+                ) from exc
         return self._keypair
 
     async def close(self):
@@ -77,8 +85,15 @@ class SolanaClient:
 
     async def rpc(self, method: str, params: list | None = None):
         try:
-            response = await self.http.post(self.config.rpc_url, json={
-                "jsonrpc": "2.0", "id": 1, "method": method, "params": params or []})
+            response = await self.http.post(
+                self.config.rpc_url,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": method,
+                    "params": params or [],
+                },
+            )
             response.raise_for_status()
             body = response.json()
         except (httpx.HTTPError, ValueError) as exc:
@@ -94,11 +109,21 @@ class SolanaClient:
     async def preflight(self) -> tuple[str, str]:
         signer = str(self.keypair.pubkey())
         genesis = await self.rpc("getGenesisHash")
-        if self.config.expected_genesis_hash and genesis != self.config.expected_genesis_hash:
-            raise ValueError("Solana cluster does not match SOLANA_EXPECTED_GENESIS_HASH")
-        program = await self.rpc("getAccountInfo", [MEMO_PROGRAM, {"encoding": "base64", "commitment": "finalized"}])
+        if (
+            self.config.expected_genesis_hash
+            and genesis != self.config.expected_genesis_hash
+        ):
+            raise ValueError(
+                "Solana cluster does not match SOLANA_EXPECTED_GENESIS_HASH"
+            )
+        program = await self.rpc(
+            "getAccountInfo",
+            [MEMO_PROGRAM, {"encoding": "base64", "commitment": "finalized"}],
+        )
         if not (program.get("value") or {}).get("executable"):
-            raise ValueError("The configured cluster must have the executable SPL Memo program")
+            raise ValueError(
+                "The configured cluster must have the executable SPL Memo program"
+            )
         balance = await self.rpc("getBalance", [signer, {"commitment": "finalized"}])
         if balance["value"] < 5000:
             raise ValueError("Solana audit signer needs test SOL for transaction fees")
@@ -106,9 +131,17 @@ class SolanaClient:
 
     def sign(self, memos: list[str], blockhash: str) -> bytes:
         payer = self.keypair.pubkey()
-        instructions = [Instruction(Pubkey.from_string(MEMO_PROGRAM), memo.encode("ascii"),
-                                    [AccountMeta(payer, True, False)]) for memo in memos]
-        tx = Transaction.new_signed_with_payer(instructions, payer, [self.keypair], Hash.from_string(blockhash))
+        instructions = [
+            Instruction(
+                Pubkey.from_string(MEMO_PROGRAM),
+                memo.encode("ascii"),
+                [AccountMeta(payer, True, False)],
+            )
+            for memo in memos
+        ]
+        tx = Transaction.new_signed_with_payer(
+            instructions, payer, [self.keypair], Hash.from_string(blockhash)
+        )
         wire = bytes(tx)
         if len(wire) > 1232:
             raise ValueError("Memo transaction exceeds the legacy wire size limit")
@@ -122,83 +155,150 @@ class MemoPublisher:
     async def check_identity(self):
         run = self.store.run(self.run_id)
         genesis = await self.client.rpc("getGenesisHash")
-        if genesis != run["genesis_hash"] or str(self.client.keypair.pubkey()) != run["signer"]:
+        if (
+            genesis != run["genesis_hash"]
+            or str(self.client.keypair.pubkey()) != run["signer"]
+        ):
             raise ValueError("Recovery requires the original Solana cluster and signer")
 
     async def _sign_pending(self):
         with self.store.connect() as db:
-            active = db.execute("SELECT COUNT(*) FROM transactions WHERE run_id=? AND state IN ('signed','submitted')",
-                                (self.run_id,)).fetchone()[0]
+            active = db.execute(
+                "SELECT COUNT(*) FROM transactions WHERE run_id=? AND state IN ('signed','submitted')",
+                (self.run_id,),
+            ).fetchone()[0]
         for _ in range(max(0, self.client.config.max_in_flight - active)):
             with self.store.connect() as db:
-                parts = db.execute("""SELECT p.* FROM parts p JOIN batches b ON b.batch_id=p.batch_id
+                parts = db.execute(
+                    """SELECT p.* FROM parts p JOIN batches b ON b.batch_id=p.batch_id
                     WHERE b.run_id=? AND p.transaction_id IS NULL ORDER BY b.first_sequence,p.part_num LIMIT 2""",
-                                   (self.run_id,)).fetchall()
+                    (self.run_id,),
+                ).fetchall()
             if not parts:
                 break
-            blockhash = (await self.client.rpc("getLatestBlockhash", [{"commitment": "confirmed"}]))["value"]
+            blockhash = (
+                await self.client.rpc(
+                    "getLatestBlockhash", [{"commitment": "confirmed"}]
+                )
+            )["value"]
             wire = self.client.sign([p["memo"] for p in parts], blockhash["blockhash"])
             signature = str(Transaction.from_bytes(wire).signatures[0])
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                cursor = db.execute("INSERT INTO transactions(run_id,wire,signature,last_valid_height) VALUES (?,?,?,?)",
-                                    (self.run_id, wire, signature, blockhash["lastValidBlockHeight"]))
+                cursor = db.execute(
+                    "INSERT INTO transactions(run_id,wire,signature,last_valid_height) VALUES (?,?,?,?)",
+                    (self.run_id, wire, signature, blockhash["lastValidBlockHeight"]),
+                )
                 for part in parts:
-                    db.execute("UPDATE parts SET transaction_id=? WHERE batch_id=? AND part_num=?",
-                               (cursor.lastrowid, part["batch_id"], part["part_num"]))
+                    db.execute(
+                        "UPDATE parts SET transaction_id=? WHERE batch_id=? AND part_num=?",
+                        (cursor.lastrowid, part["batch_id"], part["part_num"]),
+                    )
 
     async def _reconcile(self):
         with self.store.connect() as db:
-            rows = db.execute("SELECT * FROM transactions WHERE run_id=? AND state IN ('signed','submitted')",
-                              (self.run_id,)).fetchall()
+            rows = db.execute(
+                "SELECT * FROM transactions WHERE run_id=? AND state IN ('signed','submitted')",
+                (self.run_id,),
+            ).fetchall()
         if not rows:
             return
-        statuses = (await self.client.rpc("getSignatureStatuses", [[r["signature"] for r in rows],
-                                                                {"searchTransactionHistory": True}]))["value"]
+        statuses = (
+            await self.client.rpc(
+                "getSignatureStatuses",
+                [[r["signature"] for r in rows], {"searchTransactionHistory": True}],
+            )
+        )["value"]
         height = None
         for row, status in zip(rows, statuses, strict=True):
             if status and status.get("confirmationStatus") == "finalized":
                 with self.store.connect() as db:
                     if status.get("err") is None:
-                        db.execute("UPDATE transactions SET state='finalized',slot=?,error=NULL WHERE transaction_id=?",
-                                   (status["slot"], row["transaction_id"]))
+                        db.execute(
+                            "UPDATE transactions SET state='finalized',slot=?,error=NULL WHERE transaction_id=?",
+                            (status["slot"], row["transaction_id"]),
+                        )
                     else:
-                        db.execute("UPDATE transactions SET state='failed',error=? WHERE transaction_id=?",
-                                   ("Finalized transaction failed", row["transaction_id"]))
-                        db.execute("UPDATE parts SET transaction_id=NULL WHERE transaction_id=?", (row["transaction_id"],))
+                        db.execute(
+                            "UPDATE transactions SET state='failed',error=? WHERE transaction_id=?",
+                            ("Finalized transaction failed", row["transaction_id"]),
+                        )
+                        db.execute(
+                            "UPDATE parts SET transaction_id=NULL WHERE transaction_id=?",
+                            (row["transaction_id"],),
+                        )
                 continue
             if status is None:
                 if height is None:
-                    height = await self.client.rpc("getBlockHeight", [{"commitment": "finalized"}])
+                    height = await self.client.rpc(
+                        "getBlockHeight", [{"commitment": "finalized"}]
+                    )
                 if height > row["last_valid_height"]:
                     # Recheck history after expiry: an ambiguous send may have landed.
-                    check = (await self.client.rpc("getSignatureStatuses", [[row["signature"]],
-                                                                          {"searchTransactionHistory": True}]))["value"][0]
+                    check = (
+                        await self.client.rpc(
+                            "getSignatureStatuses",
+                            [[row["signature"]], {"searchTransactionHistory": True}],
+                        )
+                    )["value"][0]
                     if check is None:
                         with self.store.connect() as db:
-                            db.execute("UPDATE transactions SET state='expired' WHERE transaction_id=?", (row["transaction_id"],))
-                            db.execute("UPDATE parts SET transaction_id=NULL WHERE transaction_id=?", (row["transaction_id"],))
+                            db.execute(
+                                "UPDATE transactions SET state='expired' WHERE transaction_id=?",
+                                (row["transaction_id"],),
+                            )
+                            db.execute(
+                                "UPDATE parts SET transaction_id=NULL WHERE transaction_id=?",
+                                (row["transaction_id"],),
+                            )
                     continue
-            await self.client.rpc("sendTransaction", [base64.b64encode(row["wire"]).decode(), {
-                "encoding": "base64", "skipPreflight": False, "preflightCommitment": "confirmed", "maxRetries": 0}])
+            await self.client.rpc(
+                "sendTransaction",
+                [
+                    base64.b64encode(row["wire"]).decode(),
+                    {
+                        "encoding": "base64",
+                        "skipPreflight": False,
+                        "preflightCommitment": "confirmed",
+                        "maxRetries": 0,
+                    },
+                ],
+            )
             with self.store.connect() as db:
-                db.execute("UPDATE transactions SET state='submitted' WHERE transaction_id=?", (row["transaction_id"],))
+                db.execute(
+                    "UPDATE transactions SET state='submitted' WHERE transaction_id=?",
+                    (row["transaction_id"],),
+                )
         with self.store.connect() as db:
-            db.execute("""UPDATE batches SET state='finalized' WHERE run_id=? AND NOT EXISTS (
+            db.execute(
+                """UPDATE batches SET state='finalized' WHERE run_id=? AND NOT EXISTS (
                 SELECT 1 FROM parts p LEFT JOIN transactions t ON t.transaction_id=p.transaction_id
-                WHERE p.batch_id=batches.batch_id AND (t.state IS NULL OR t.state!='finalized'))""", (self.run_id,))
+                WHERE p.batch_id=batches.batch_id AND (t.state IS NULL OR t.state!='finalized'))""",
+                (self.run_id,),
+            )
 
     async def flush(self, stop: asyncio.Event | None = None):
-        await self.check_identity()
+        with AuditLease(self.store.path.with_suffix(".publication.lock")):
+            await self._flush(stop)
+
+    async def _flush(self, stop: asyncio.Event | None = None):
         while self.store.prepare_batch(self.run_id):
             pass
         delay = self.client.config.poll_seconds
         self.store.set_status(self.run_id, "waiting_for_finality")
+        identity_checked = False
         while self.store.status(self.run_id)["pending_records"]:
             if stop and stop.is_set():
-                self.store.set_status(self.run_id, "interrupted", "Publication interrupted; records remain recoverable")
+                self.store.set_status(
+                    self.run_id,
+                    "interrupted",
+                    "Publication interrupted; records remain recoverable",
+                )
                 raise asyncio.CancelledError
             try:
+                if not identity_checked:
+                    await self.check_identity()
+                    identity_checked = True
                 await self._sign_pending()
                 await self._reconcile()
                 self.store.set_status(self.run_id, "waiting_for_finality")
@@ -210,14 +310,16 @@ class MemoPublisher:
                 if stop:
                     try:
                         await asyncio.wait_for(stop.wait(), timeout=delay)
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         pass
                 else:
                     await asyncio.sleep(delay)
         self.store.set_status(self.run_id, "running")
 
 
-async def verify_event(store: AuditStore, run_id: str, event_id: str, client: SolanaClient) -> dict:
+async def verify_event(
+    store: AuditStore, run_id: str, event_id: str, client: SolanaClient
+) -> dict:
     event = store.event(run_id, event_id)
     if event is None:
         return {"status": "not_found"}
@@ -226,10 +328,19 @@ async def verify_event(store: AuditStore, run_id: str, event_id: str, client: So
     if digest(content) != event_id:
         return {"status": "mismatch", "reason": "Local event hash does not match"}
     with store.connect() as db:
-        batch = db.execute("SELECT batch_id FROM event_batches WHERE event_id=?", (event_id,)).fetchone()
-        parts = db.execute("""SELECT p.part_num,t.signature,t.state FROM parts p
+        batch = db.execute(
+            "SELECT batch_id FROM event_batches WHERE event_id=?", (event_id,)
+        ).fetchone()
+        parts = (
+            db.execute(
+                """SELECT p.part_num,t.signature,t.state FROM parts p
             LEFT JOIN transactions t ON t.transaction_id=p.transaction_id
-            WHERE p.batch_id=? ORDER BY p.part_num""", (batch[0],)).fetchall() if batch else []
+            WHERE p.batch_id=? ORDER BY p.part_num""",
+                (batch[0],),
+            ).fetchall()
+            if batch
+            else []
+        )
     if not parts or any(p["state"] != "finalized" for p in parts):
         return {"status": "pending"}
     run = store.run(run_id)
@@ -238,28 +349,62 @@ async def verify_event(store: AuditStore, run_id: str, event_id: str, client: So
         if await client.rpc("getGenesisHash") != run["genesis_hash"]:
             return {"status": "mismatch", "reason": "Wrong Solana cluster"}
         for signature in dict.fromkeys(p["signature"] for p in parts):
-            result = await client.rpc("getTransaction", [signature, {"encoding": "base64", "commitment": "finalized",
-                                                                    "maxSupportedTransactionVersion": 0}])
+            result = await client.rpc(
+                "getTransaction",
+                [
+                    signature,
+                    {
+                        "encoding": "base64",
+                        "commitment": "finalized",
+                        "maxSupportedTransactionVersion": 0,
+                    },
+                ],
+            )
             if result is None:
-                return {"status": "unavailable", "reason": "Finalized transaction history is unavailable"}
-            tx = VersionedTransaction.from_bytes(base64.b64decode(result["transaction"][0]))
-            if (result["meta"]["err"] is not None or str(tx.signatures[0]) != signature
-                    or not all(tx.verify_with_results()) or str(tx.message.account_keys[0]) != run["signer"]):
-                return {"status": "mismatch", "reason": "Transaction signature or outcome mismatch"}
+                return {
+                    "status": "unavailable",
+                    "reason": "Finalized transaction history is unavailable",
+                }
+            tx = VersionedTransaction.from_bytes(
+                base64.b64decode(result["transaction"][0])
+            )
+            if (
+                result["meta"]["err"] is not None
+                or str(tx.signatures[0]) != signature
+                or not all(tx.verify_with_results())
+                or str(tx.message.account_keys[0]) != run["signer"]
+            ):
+                return {
+                    "status": "mismatch",
+                    "reason": "Transaction signature or outcome mismatch",
+                }
             for instruction in tx.message.instructions:
-                if str(tx.message.account_keys[instruction.program_id_index]) == MEMO_PROGRAM:
+                if (
+                    str(tx.message.account_keys[instruction.program_id_index])
+                    == MEMO_PROGRAM
+                ):
                     memo = bytes(instruction.data).decode("ascii")
                     if memo.startswith(f"{PREFIX}:{batch[0]}:"):
                         if 0 not in instruction.accounts:
-                            return {"status": "mismatch", "reason": "Memo is missing the run signer"}
+                            return {
+                                "status": "mismatch",
+                                "reason": "Memo is missing the run signer",
+                            }
                         memos.append(memo)
         records = decode_batch(memos)
         on_chain = next((r for r in records if r.get("event_id") == event_id), None)
         if on_chain != event:
-            return {"status": "mismatch", "reason": "On-chain record differs from the local record"}
+            return {
+                "status": "mismatch",
+                "reason": "On-chain record differs from the local record",
+            }
     except RpcError as exc:
         return {"status": "unavailable", "reason": str(exc)}
     except (ValueError, KeyError, TypeError, StopIteration):
         return {"status": "mismatch", "reason": "Invalid transaction or Memo encoding"}
-    return {"status": "verified", "event_id": event_id, "commitment": "finalized",
-            "signatures": list(dict.fromkeys(p["signature"] for p in parts))}
+    return {
+        "status": "verified",
+        "event_id": event_id,
+        "commitment": "finalized",
+        "signatures": list(dict.fromkeys(p["signature"] for p in parts)),
+    }

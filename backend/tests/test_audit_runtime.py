@@ -3,7 +3,6 @@ import json
 from types import SimpleNamespace
 
 import pytest
-
 from mirofish_audit.records import CaptureError
 from mirofish_audit.runtime import AuditRuntime
 from mirofish_audit.store import AuditStore

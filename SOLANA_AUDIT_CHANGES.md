@@ -41,6 +41,29 @@ audit trail. It is updated with each implementation milestone.
 - Added four runtime tests for concurrency, empty rounds, missing summaries,
   interview compatibility, shared publication, and stop responsiveness.
 
+## 4. APIs, graph export, lifecycle checks, and local operations
+
+- Added and registered the `app/api/audit.py` blueprint: status, paginated and
+  filtered event reads, streamed graph snapshots, and independent verification.
+- Added typed graph-object nodes and edges with existing entity UUIDs, plus
+  publication receipts. No sentiment scoring or frontend changes were added.
+- Extended the existing simulation run-status response with audit information.
+- Added startup preflight validation and a monitor completion check to
+  `simulation_runner.py`; incomplete publication cannot become terminal success.
+- Added portable producer/publisher leases, a recovery CLI, owner-only local
+  key generation, airdrop/check/smoke/export commands, and explicit unknown outcomes.
+- Updated `.env.example` and the audit defaults to use self-hosted localhost
+  Solana, following the user's updated network requirement. External service
+  calls and GitHub pushes are paused while that restriction applies.
+- Added project-local environment, checksum-pinned validator installer, and
+  persistent-ledger startup scripts. No global tools or configuration are installed.
+- Added `SOLANA_AUDIT.md` with setup, record format, APIs, graph semantics,
+  recovery, and tests; linked both audit documents from the README.
+- Added audit API tests and a test-only configuration default that prevents
+  legacy unit tests from submitting transactions. Added opt-in native runner
+  integration tests with a deterministic local CAMEL model.
+- Formatted only the new audit package and its tests during this milestone.
+
 ## Design boundary
 
 The trail records explicit high-level decision summaries and observed outcomes.
@@ -57,3 +80,11 @@ are completed. A pending submission is never described as finalized.
 - Foundation + publisher: 11 tests pass. These use real signed transaction bytes
   with a simulated RPC; live network validation remains pending.
 - Foundation + publisher + runtime: 15 tests pass; runner sources compile.
+- Locked backend dependency environment: all 148 backend tests pass.
+- Live self-hosted Solana: seven records finalized in three transactions and
+  independently recovered and verified, with zero pending records.
+- Devnet RPC was reachable, but its faucet returned HTTP 429. Following the
+  user's updated instruction, verification now uses the local validator only.
+
+- Native self-hosted integration: all three runners pass (Twitter, Reddit, and
+  parallel), with equal audited/baseline model-call counts and finalized records.

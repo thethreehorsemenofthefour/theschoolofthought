@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from .capture import AgentCapture
+from .lease import AuditLease
 from .records import CaptureError
 from .solana import AuditConfig, MemoPublisher, SolanaClient, enabled
 from .store import AuditStore
@@ -12,6 +13,31 @@ from .store import AuditStore
 
 def store_path(simulation_dir) -> Path:
     return Path(simulation_dir) / "audit" / "audit.sqlite3"
+
+
+def validate_start(simulation_dir):
+    """Reject bad audit configuration before a subprocess or STARTING state."""
+    if not enabled():
+        return
+    path = store_path(simulation_dir)
+    if path.exists():
+        store = AuditStore(path)
+        with store.connect() as db:
+            pending = db.execute("""SELECT 1 FROM events e LEFT JOIN event_batches eb ON e.event_id=eb.event_id
+                LEFT JOIN batches b ON b.batch_id=eb.batch_id WHERE b.state IS NULL OR b.state!='finalized' LIMIT 1""").fetchone()
+        if pending:
+            raise ValueError(
+                "Recover pending audit publication before starting a new run"
+            )
+
+    async def check():
+        client = SolanaClient(AuditConfig.from_env())
+        try:
+            await client.preflight()
+        finally:
+            await client.close()
+
+    asyncio.run(check())
 
 
 class AuditRuntime:
@@ -27,18 +53,29 @@ class AuditRuntime:
         self.publication_lock = asyncio.Lock()
         self.command_lock = asyncio.Lock()
         self.failure = None
+        self.lease = None
 
     @classmethod
     async def create(cls, simulation_dir, config, platforms, stop=None):
         if not enabled():
+            path = store_path(simulation_dir)
+            if path.exists():
+                store = AuditStore(path)
+                run_id = store.create_run(
+                    config.get("simulation_id", Path(simulation_dir).name), "", ""
+                )
+                store.set_status(run_id, "unaudited")
             return None
         client = SolanaClient(AuditConfig.from_env())
+        lease = AuditLease(
+            store_path(simulation_dir).with_suffix(".producer.lock")
+        ).acquire()
         try:
             genesis, signer = await client.preflight()
             store = AuditStore(store_path(simulation_dir))
             with store.connect() as db:
                 unfinished = db.execute("""SELECT run_id FROM runs WHERE run_id IN
-                    (SELECT run_id FROM events e LEFT JOIN event_batches eb ON e.event_id=eb.event_id
+                    (SELECT e.run_id FROM events e LEFT JOIN event_batches eb ON e.event_id=eb.event_id
                      LEFT JOIN batches b ON b.batch_id=eb.batch_id WHERE b.state IS NULL OR b.state!='finalized') LIMIT 1""").fetchone()
             if unfinished:
                 raise ValueError(
@@ -49,6 +86,7 @@ class AuditRuntime:
             )
             profiles = {p["agent_id"]: p for p in config.get("agent_configs", [])}
             runtime = cls(store, run_id, client, platforms, profiles, stop)
+            runtime.lease = lease
             store.append(
                 run_id,
                 "run_start",
@@ -67,6 +105,7 @@ class AuditRuntime:
             )
             return runtime
         except BaseException:
+            lease.release()
             await client.close()
             raise
 
@@ -244,6 +283,8 @@ class AuditRuntime:
             self.store.set_status(self.run_id, "completed")
         finally:
             await self.client.close()
+            if self.lease:
+                self.lease.release()
 
 
 async def create_runtime(simulation_dir, config, platforms, stop=None):
@@ -259,6 +300,8 @@ async def audit_session(simulation_dir, config, platforms, stop=None):
         if runtime:
             await runtime.abort(exc)
             await runtime.client.close()
+            if runtime.lease:
+                runtime.lease.release()
         raise
     else:
         if runtime:

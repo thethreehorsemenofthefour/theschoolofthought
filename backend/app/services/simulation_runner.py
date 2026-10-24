@@ -17,6 +17,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from queue import Queue
+from mirofish_audit.runtime import validate_start
+from mirofish_audit.read import read_status as read_audit_status
+from mirofish_audit.solana import enabled as audit_enabled
 
 from ..config import Config
 from ..utils.logger import get_logger
@@ -398,6 +401,8 @@ class SimulationRunner:
         
         with open(config_path, 'r', encoding='utf-8') as f:
             config = json.load(f)
+
+        validate_start(sim_dir)
         
         # 初始化运行状态
         time_config = config.get("time_config", {})
@@ -728,6 +733,12 @@ class SimulationRunner:
                             logger.error(f"停止图谱记忆更新器失败: {error}")
                             desired_status = RunnerStatus.FAILED
                             error_message = f"Zep图谱写入未完整完成: {error}"
+
+                    if desired_status == RunnerStatus.COMPLETED and audit_enabled():
+                        audit_status = read_audit_status(sim_dir)
+                        if audit_status.get("status") != "completed" or audit_status.get("pending_records", 0):
+                            desired_status = RunnerStatus.FAILED
+                            error_message = "Solana audit is incomplete; inspect audit/status and recover publication"
 
                     state.runner_status = desired_status
                     state.error = error_message
