@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from .lease import AuditLease
+from .local_model import MANAGED_BASE_URL
 from .model_config import create_model_client
 from .records import CaptureError, canonical, digest, summary_fields
 from .solana import PROJECT_ROOT, AuditConfig, MemoPublisher, SolanaClient
@@ -192,6 +193,63 @@ def _synthesis_prompt(input_context):
     )
 
 
+def _response_format(settings, *, planning=False):
+    """Constrain envelopes only on the bundled llama.cpp endpoint."""
+    if (
+        settings.get("provider") != "local"
+        or (settings.get("llm_base_url") or MANAGED_BASE_URL).rstrip("/")
+        != MANAGED_BASE_URL
+    ):
+        return {"type": "json_object"}
+    text = {"type": "string", "minLength": 1}
+    explanation = {
+        "decision_summary": text,
+        "selection_reasons": {"type": "array", "items": text, "minItems": 1},
+        "salient_observations": {"type": "array", "items": text},
+    }
+    if planning:
+        properties = {
+            "members": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": text,
+                        "persona": {"type": "string"},
+                        "context": {},
+                    },
+                    "required": ["name", "persona"],
+                    "additionalProperties": False,
+                },
+            },
+            "rounds": {"type": "integer", "minimum": 1},
+            **explanation,
+        }
+    else:
+        properties = {"output": {}, **explanation}
+    required = list(properties)
+    if not planning:
+        properties.update(
+            action={"type": "string"},
+            action_args={"type": "object", "additionalProperties": True},
+        )
+    # The pinned server reads json_schema.schema; the wrapper must remain.
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "mirofish_plan" if planning else "mirofish_decision",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
 async def _interruptible(awaitable, stop):
     work = asyncio.ensure_future(awaitable)
     stopping = asyncio.create_task(stop.wait())
@@ -339,11 +397,13 @@ async def run_test(
             result={"output": decision["output"]},
         )
 
-    async def request(model, messages):
+    async def request(model, messages, *, planning=False):
         nonlocal model_calls
         model_calls += 1
         response = await model_client.chat.completions.create(
-            model=model, messages=messages, response_format={"type": "json_object"}
+            model=model,
+            messages=messages,
+            response_format=_response_format(settings, planning=planning),
         )
         return response.choices[0].message.content
 
@@ -355,6 +415,11 @@ async def run_test(
             **actor_fields(actor, step, input_context),
             reason=reason,
             error_type=type(error).__name__,
+            **(
+                {"validation_error": str(error)}
+                if isinstance(error, CaptureError)
+                else {}
+            ),
         )
         notify("waiting_for_finality", step, "Finalizing the captured failure")
         await publisher.flush(async_stop)
@@ -402,6 +467,7 @@ async def run_test(
                 request(
                     models["orchestrator"],
                     _planning_prompt(options["context"], options.get("rounds")),
+                    planning=True,
                 ),
                 async_stop,
             )
@@ -501,6 +567,11 @@ async def run_test(
                         **actor_fields(member, step, input_context),
                         reason=reason,
                         error_type=type(selected).__name__,
+                        **(
+                            {"validation_error": str(selected)}
+                            if isinstance(selected, CaptureError)
+                            else {}
+                        ),
                     )
                     errors.append(reason)
                     continue
