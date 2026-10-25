@@ -565,21 +565,25 @@ const fetchRunStatus = async () => {
         prevRedditRound.value = data.reddit_current_round
       }
       
-      // Detect whether the simulation has finished (via runner_status or platform completion state)
+      // Finished: the runner says so, or every world has run its last round
       const isCompleted = data.runner_status === 'completed' || data.runner_status === 'stopped'
       const isFailed = data.runner_status === 'failed'
-      
-      // runner_status is authoritative because the backend only publishes a
-      // terminal state after the Zep ingestion barrier has completed.
+      const roundsDone = checkPlatformsCompleted(data)
+
       if (isFailed) {
         addLog(t('log.simFailed') + (data.error ? `: ${data.error}` : ''))
         phase.value = 2
         stopPolling()
         emit('update-status', 'error')
       } else if (isCompleted) {
-        addLog(t('log.simCompleted'))
+        if (phase.value !== 2) addLog(t('log.simCompleted'))
         phase.value = 2
         stopPolling()
+        emit('update-status', 'completed')
+      } else if (roundsDone && phase.value !== 2) {
+        // The report can start now; the process stays up for memory writes and interviews
+        addLog(t('log.simCompleted'))
+        phase.value = 2
         emit('update-status', 'completed')
       }
     }

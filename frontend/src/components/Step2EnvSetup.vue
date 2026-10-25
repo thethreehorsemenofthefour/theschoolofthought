@@ -81,24 +81,11 @@
                 class="profile-card"
                 @click="selectProfile(profile)"
               >
-                <div class="profile-header">
+                <span class="profile-initials" aria-hidden="true">{{ personaInitials(profile.name || profile.username) }}</span>
+                <span class="profile-text">
                   <span class="profile-realname">{{ profile.name || profile.username || 'Unknown' }}</span>
-                  <span class="profile-username">@{{ profile.username || `agent_${idx}` }}</span>
-                </div>
-                <div class="profile-meta">
                   <span class="profile-profession">{{ profile.profession || $t('step2.unknownProfession') }}</span>
-                </div>
-                <p class="profile-bio">{{ profile.bio || $t('step2.noBio') }}</p>
-                <div v-if="profile.interested_topics?.length" class="profile-topics">
-                  <span 
-                    v-for="topic in profile.interested_topics.slice(0, 3)" 
-                    :key="topic" 
-                    class="topic-tag"
-                  >{{ topic }}</span>
-                  <span v-if="profile.interested_topics.length > 3" class="topic-more">
-                    +{{ profile.interested_topics.length - 3 }}
-                  </span>
-                </div>
+                </span>
               </div>
             </div>
           </div>
@@ -653,6 +640,10 @@ let profilesTimer = null
 let configTimer = null
 
 // Computed
+const personaInitials = name => {
+  const w = String(name || '?').split(/s+/).filter(x => /^[A-Za-z0-9]/.test(x))
+  return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || '?').slice(0, 2)).toUpperCase()
+}
 const displayProfiles = computed(() => {
   if (showProfilesDetail.value) {
     return profiles.value
@@ -1124,7 +1115,7 @@ onUnmounted(() => {
 .badge.success { background: #E8F5E9; color: #2E7D32; }
 .badge.processing { background: #FF5722; color: #FFF; }
 .badge.pending { background: #F5F5F5; color: #999; }
-.badge.accent { background: #E3F2FD; color: #1565C0; }
+.badge.accent { background: #F2F2F2; color: #161616; }
 
 .card-content {
   /* No extra padding - uses step-card's padding */
@@ -1289,10 +1280,11 @@ onUnmounted(() => {
 
 .profiles-list {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-  max-height: 320px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 300px;
   overflow-y: auto;
+  overflow-x: hidden;
   padding-right: 4px;
 }
 
@@ -1310,80 +1302,18 @@ onUnmounted(() => {
 }
 
 .profile-card {
-  background: #FAFAFA;
-  border: 1px solid #E5E5E5;
-  border-radius: 6px;
-  padding: 14px;
-  cursor: pointer;
-  transition: all 0.2s ease;
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+  padding: 9px 10px; border: 1px solid #E8E8E8; border-radius: 10px; background: #FFF;
+  cursor: pointer; transition: border-color 0.2s;
 }
-
-.profile-card:hover {
-  border-color: #999;
-  background: #FFF;
+.profile-card:hover { border-color: #161616; }
+.profile-initials {
+  flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
+  background: #F2F2F2; color: #161616; font: 600 11px 'JetBrains Mono', monospace;
 }
-
-.profile-header {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.profile-realname {
-  font-size: 14px;
-  font-weight: 700;
-  color: #000;
-}
-
-.profile-username {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 11px;
-  color: #999;
-}
-
-.profile-meta {
-  margin-bottom: 8px;
-}
-
-.profile-profession {
-  font-size: 11px;
-  color: #666;
-  background: #F0F0F0;
-  padding: 2px 8px;
-  border-radius: 3px;
-}
-
-.profile-bio {
-  font-size: 12px;
-  color: #444;
-  line-height: 1.6;
-  margin: 0 0 10px 0;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.profile-topics {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.topic-tag {
-  font-size: 10px;
-  color: #1565C0;
-  background: #E3F2FD;
-  padding: 2px 8px;
-  border-radius: 10px;
-}
-
-.topic-more {
-  font-size: 10px;
-  color: #999;
-  padding: 2px 6px;
-}
+.profile-text { display: flex; flex-direction: column; min-width: 0; }
+.profile-realname { font-size: 13px; font-weight: 600; color: #161616; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.profile-profession { font-size: 11.5px; color: #6B6B6B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Config Preview */
 /* Config Detail Panel */
@@ -1941,8 +1871,8 @@ onUnmounted(() => {
 
 .topic-item {
   font-size: 11px;
-  color: #1565C0;
-  background: #E3F2FD;
+  color: #3D3D3D;
+  background: #F2F2F2;
   padding: 4px 10px;
   border-radius: 12px;
   transition: all 0.2s;
@@ -1950,14 +1880,14 @@ onUnmounted(() => {
 }
 
 .topic-item:hover {
-  background: #BBDEFB;
-  color: #0D47A1;
+  background: #E8E8E8;
+  color: #161616;
 }
 
 /* Detailed persona */
 .persona-dimensions {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }

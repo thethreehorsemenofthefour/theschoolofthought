@@ -1,5 +1,7 @@
 """Shared publication barriers for single- and dual-platform simulations."""
 
+import re
+import sqlite3
 import asyncio
 import os
 from contextlib import asynccontextmanager
@@ -54,10 +56,39 @@ def validate_start(simulation_dir):
     asyncio.run(check())
 
 
+
+_WORD = re.compile(r"[a-z0-9']+")
+_SMALL = {"the", "and", "that", "this", "with", "from", "for", "are", "was", "will", "would", "should", "have",
+          "has", "not", "but", "its", "our", "their", "they", "them", "than", "then", "there", "these", "those",
+          "into", "about", "over", "under", "also", "been", "being", "were", "which", "while", "when", "what"}
+
+
+def _grams(words, n=3):
+    return set(zip(*[words[i:] for i in range(n)])) if len(words) >= n else set()
+
+
+def too_similar(a: str, b: str) -> bool:
+    """True when two texts say the same thing: a shared opening, shared phrases, or the same vocabulary."""
+    if not a or not b:
+        return False
+    a_norm, b_norm = " ".join(a.lower().split()), " ".join(b.lower().split())
+    if len(a_norm) >= 40 and a_norm[:80] == b_norm[:80]:
+        return True
+    wa, wb = _WORD.findall(a_norm), _WORD.findall(b_norm)
+    ga, gb = _grams(wa), _grams(wb)
+    if ga and gb and len(ga & gb) / len(ga | gb) >= 0.45:
+        return True
+    sa = {w for w in wa if len(w) > 3 and w not in _SMALL}
+    sb = {w for w in wb if len(w) > 3 and w not in _SMALL}
+    return len(sa) >= 8 and len(sb) >= 8 and len(sa & sb) / len(sa | sb) >= 0.6
+
 class AuditRuntime:
     def __init__(self, store, run_id, client, platforms, profiles, stop=None):
         self.store, self.run_id, self.client = store, run_id, client
         self.platforms, self.profiles, self.stop = set(platforms), profiles, stop
+        self.timeline = {}   # platform -> accepted posts, in order (for other agents' state cards)
+        self.latest = {}     # (platform, agent_id) -> latest annotation (stance, main points)
+        self.db_paths = {}   # platform -> OASIS database, for author lookups
         self.publisher = MemoPublisher(store, run_id, client)
         self.captures = {}
         self.rounds = {}
@@ -180,9 +211,11 @@ class AuditRuntime:
         """Tag this round's model decisions; failures are recorded, not fatal."""
         if self.annotator is None:
             return
+        # Only decisions with words can take a stance: the annotator never sees what a like or a
+        # repost pointed at, so scoring them produced a 0.0 that dragged every average to neutral
         decisions = [d for d in self.store.events(self.run_id, platform=platform, round_num=number,
                                                   kind="decision", limit=1_000_000)
-                     if d.get("summary_source") == "model"]
+                     if d.get("summary_source") == "model" and str(d.get("action", "")).upper() in self.SCORED_ACTIONS]
         size = self.annotator.config.batch_size
         for start in range(0, len(decisions), size):
             chunk = decisions[start:start + size]
@@ -207,9 +240,121 @@ class AuditRuntime:
                     reasoning_sha256=decision.get("reasoning_sha256"),
                     main_points=result["main_points"], stance=result["stance"],
                     assumptions=result["assumptions"])
+                self.latest[(platform, decision.get("agent_id"))] = {
+                    "round": number, "stance": result["stance"], "main_points": result["main_points"]}
             if missing:
                 self.store.append(self.run_id, "annotation_error", platform=platform, round_num=number,
                                   decision_ids=missing, reason=reason[:300])
+
+    # ---- behaviour rules: what an agent may not do, and what it is reminded of before each turn
+
+    SELF_TARGET = {"follow": "followee_id", "unfollow": "followee_id", "mute": "mutee_id", "unmute": "mutee_id"}
+    POST_TARGET = {"like_post", "dislike_post", "repost", "quote_post", "upvote_post", "downvote_post"}
+    COMMENT_TARGET = {"like_comment", "dislike_comment"}
+    TEXT_ACTIONS = {"create_post", "create_comment", "quote_post"}
+    SCORED_ACTIONS = {"CREATE_POST", "CREATE_COMMENT", "QUOTE_POST", "INTERVIEW"}
+
+    def _author_of(self, platform, table, key, value):
+        path = self.db_paths.get(platform)
+        if not path or value is None:
+            return None
+        try:
+            with sqlite3.connect(path) as db:
+                row = db.execute(f"SELECT u.agent_id FROM {table} t JOIN user u ON u.user_id = t.user_id "
+                                 f"WHERE t.{key} = ?", (int(value),)).fetchone()
+            return row[0] if row else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def _text_of(name, args):
+        return (args.get("quote_content") if name == "quote_post" else args.get("content")) or ""
+
+    def policy_reason(self, capture, name, args):
+        """Why this action is refused, or None. A refusal is recorded as a failed outcome."""
+        name = str(name).lower()
+        if name in self.SELF_TARGET:
+            if str(args.get(self.SELF_TARGET[name])) == str(capture.agent_id):
+                return "You cannot do that to your own account."
+        elif name in self.POST_TARGET:
+            if self._author_of(capture.platform, "post", "post_id", args.get("post_id")) == capture.agent_id:
+                return "That is your own post; you cannot like, vote on or repost it."
+        elif name in self.COMMENT_TARGET:
+            if self._author_of(capture.platform, "comment", "comment_id", args.get("comment_id")) == capture.agent_id:
+                return "That is your own comment; you cannot vote on it."
+        if name in self.TEXT_ACTIONS:
+            text = self._text_of(name, args)
+            for round_no, earlier in reversed(capture.said[-12:]):
+                if too_similar(text, earlier):
+                    return (f"This repeats what you already said in round {round_no}. Post only new information, "
+                            "a changed position, an offer or a reply to something new; otherwise call do_nothing.")
+        return None
+
+    def note_action(self, capture, name, args, supplied):
+        """Remember accepted posts: for the repetition rule and for other agents' state cards."""
+        name = str(name).lower()
+        text = self._text_of(name, args).strip() if name in self.TEXT_ACTIONS else ""
+        if not text:
+            return
+        capture.said.append((capture.round_num, text))
+        self.timeline.setdefault(capture.platform, []).append({
+            "round": capture.round_num, "agent_id": capture.agent_id, "text": text,
+            "kind": "event" if supplied and capture.round_num >= 1 else "post"})
+
+    def _name(self, agent_id):
+        return self.profiles.get(agent_id, {}).get("entity_name") or f"agent {agent_id}"
+
+    def state_card(self, capture):
+        """The agent's own record and what changed since its last turn, shown before it acts."""
+        lines = [f"# Your record so far ({self._name(capture.agent_id)}, round {capture.round_num})"]
+        profile = self.profiles.get(capture.agent_id, {})
+        anchor = profile.get("stance_score")
+        if profile.get("wants") or profile.get("red_lines") or profile.get("would_change_if"):
+            lines.append(f"- Your position: {profile.get('wants') or '-'} You will not accept: {profile.get('red_lines') or '-'} "
+                         f"You change your stance only if: {profile.get('would_change_if') or '-'}")
+        latest = self.latest.get((capture.platform, capture.agent_id))
+        if latest and isinstance(latest.get("stance"), (int, float)):
+            s = latest["stance"]
+            lean = "for" if s > 0.15 else "against" if s < -0.15 else "undecided"
+            points = "; ".join(latest.get("main_points") or [])[:240]
+            lines.append(f"- Your stance on the question so far: {lean} ({s:+.2f}); round {latest['round']}: {points}")
+            if isinstance(anchor, (int, float)) and abs(s - anchor) > 0.4:
+                lines.append(f"- Your stated stance ({s:+.2f}) has drifted from your position ({anchor:+.2f}). Unless a "
+                             "development above meets your condition, return to your position and say where you disagree.")
+        if capture.said:
+            round_no, text = capture.said[-1]
+            lines.append(f"- You have posted {len(capture.said)} times; your last post (round {round_no}): \"{text[:160]}\"")
+        since = capture.last_turn_round if capture.last_turn_round is not None else 0
+        others = [e for e in self.timeline.get(capture.platform, []) if e["round"] > since and e["agent_id"] != capture.agent_id]
+        for e in [e for e in others if e["kind"] == "event"][-3:]:
+            lines.append(f"- New development (round {e['round']}), announced by {self._name(e['agent_id'])}: \"{e['text'][:200]}\"")
+        posts = [e for e in others if e["kind"] != "event"]
+        if posts:
+            newest = "; ".join(f"{self._name(e['agent_id'])}: \"{e['text'][:90]}\"" for e in posts[-3:])
+            lines.append(f"- Since your last turn: {len(posts)} new posts by others. Newest: {newest}")
+        elif capture.last_turn_round is not None:
+            lines.append("- Since your last turn: nothing new from others.")
+        lines.append("Rules: hold your position unless your condition is met; agreement is not a goal. Before you agree with "
+                     "anyone, answer the post you most disagree with. Do not restate a position you already stated. Act only "
+                     "if you have new information, a changed position, a commitment, an offer, or a reply to something new; "
+                     "otherwise call do_nothing. Likes and reposts are not progress. Attribute statements to the account that "
+                     "made them, as shown in the feed. State facts about your own organisation only when your profile supports them.")
+        return "\n".join(lines)
+
+    def with_state_card(self, capture, args, kwargs):
+        """Append the state card to the turn's last user message (a copy; the agent's memory is untouched)."""
+        messages = kwargs.get("openai_messages", args[0] if args else None)
+        if not isinstance(messages, list) or not messages:
+            return args, kwargs
+        for i in range(len(messages) - 1, -1, -1):
+            m = messages[i]
+            if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str):
+                patched = list(messages)
+                patched[i] = dict(m, content=m["content"] + "\n\n" + self.state_card(capture))
+                if "openai_messages" in kwargs:
+                    return args, dict(kwargs, openai_messages=patched)
+                return (patched,) + tuple(args[1:]), kwargs
+        return args, kwargs
 
     async def close(self):
         """Release everything the runtime holds: annotator, RPC client, store and lease."""
@@ -225,6 +370,7 @@ class AuditRuntime:
                 self.lease.release()
 
     def bind(self, env, platform, *, tool_factory=None):
+        self.db_paths[platform] = getattr(getattr(env, "platform", None), "db_path", None)
         for agent_id, agent in env.agent_graph.get_agents():
             capture = AgentCapture(
                 self,

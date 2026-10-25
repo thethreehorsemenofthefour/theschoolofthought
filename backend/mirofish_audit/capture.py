@@ -46,6 +46,8 @@ class AgentCapture:
         self.interview = None
         # Hash of the reasoning exposed with the latest model response, if any.
         self.reasoning = None
+        self.said = []  # (round, text) of this agent's accepted posts and comments
+        self.last_turn_round = None
 
     def observe_response(self, completion):
         """Keep exposed reasoning locally and remember its hash for this turn."""
@@ -107,6 +109,13 @@ class AgentCapture:
             **({} if supplied or not self.reasoning else self.reasoning),
         )
         self.seen += 1
+        policy = getattr(self.runtime, "policy_reason", None)
+        reason = policy(self, name, clean) if policy and not supplied else None
+        if reason:
+            # Refused: recorded as a decision with a failed outcome, never executed; the agent is told why
+            self.append("outcome", decision_id=decision["event_id"], action=name.upper(), success=False,
+                        result={"error": reason}, rejected=reason)
+            return {"success": False, "error": reason}
         try:
             result = await invoke(**clean)
         except BaseException as exc:
@@ -124,6 +133,9 @@ class AgentCapture:
             action=name.upper(),
             **outcome_fields(result),
         )
+        note = getattr(self.runtime, "note_action", None)
+        if note:
+            note(self, name, clean, supplied)
         return result
 
     def install(self, agent, tool_factory=None):
@@ -189,6 +201,7 @@ class AgentCapture:
                     result = await original_turn()
                     if self.seen == before:
                         self.fail("Model turn returned without any recorded decision")
+                    self.last_turn_round = self.round_num
                     return result
 
             agent.perform_action_by_llm = perform_turn
@@ -196,6 +209,9 @@ class AgentCapture:
         get_response = agent._aget_model_response
 
         async def model_response(*args, **kwargs):
+            card = getattr(self.runtime, "with_state_card", None)
+            if card and self.interview is None:
+                args, kwargs = card(self, args, kwargs)
             response = await get_response(*args, **kwargs)
             if self.interview is not None:
                 try:

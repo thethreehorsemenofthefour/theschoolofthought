@@ -59,7 +59,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  PhArrowRight, PhChartBar, PhCheckCircle, PhCircleNotch, PhClock, PhFileText, PhGraph, PhLinkSimple,
+  PhArrowRight, PhChartBar, PhCheckCircle, PhCircleNotch, PhClock, PhFileText, PhGraph,
   PhPlayCircle, PhStop, PhUsers, PhWarningCircle
 } from '@phosphor-icons/vue'
 import { getHistory } from '../api/history'
@@ -132,8 +132,7 @@ function actions (it) {
   const ran = it.runner_status && it.runner_status !== 'idle'
   return [
     { id: ran ? 'run' : 'setup', label: 'Agents', icon: PhUsers },
-    { id: 'report', label: 'Report', icon: PhChartBar, disabled: !it.report_id },
-    { id: 'chain', label: 'Chain', icon: PhLinkSimple, disabled: !ran }
+    { id: 'report', label: 'Report', icon: PhChartBar, disabled: !it.report_id }
   ]
 }
 function primary (it) {
@@ -149,8 +148,7 @@ function open (it, action) {
     graph: { name: 'Process', params: { projectId: it.project_id } },
     setup: { name: 'Simulation', params: { simulationId: sim } },
     run: { name: 'SimulationRun', params: { simulationId: sim } },
-    report: { name: 'Report', params: { reportId: it.report_id } },
-    chain: { name: 'Chain', params: { simulationId: sim } }
+    report: { name: 'Report', params: { reportId: it.report_id } }
   }[action]
   if (to) router.push(to)
 }

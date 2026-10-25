@@ -112,7 +112,7 @@ import BlockTree from './BlockTree.vue'
 
 // One anchoring transaction, as the validator returns it, joined to the block of this
 // simulation it anchors. Inside the inspector (embedded) the block and records open
-// there; on the standalone page they open the chain dashboard. State is shown by colour.
+// there; on the standalone page they open the run page with it focused. State is shown by colour.
 const props = defineProps({
   simulationId: { type: String, required: true },
   signature: { type: String, required: true },
@@ -183,11 +183,13 @@ const timeText = computed(() => {
 
 function openBlock () {
   if (props.embedded && leaves.value.length) setFocus(props.simulationId, { batchId: a.value.batch_id, eventId: null })
-  else router.push({ name: 'Chain', params: { simulationId: props.simulationId }, query: { block: a.value.batch_id } })
+  else router.push({ name: 'SimulationRun', params: { simulationId: props.simulationId } })
+    .then(() => setFocus(props.simulationId, { batchId: a.value.batch_id, eventId: null }))
 }
 function openRecord (id) {
   if (props.embedded) setFocus(props.simulationId, { batchId: a.value.batch_id, eventId: id })
-  else router.push({ name: 'Chain', params: { simulationId: props.simulationId }, query: { event: id } })
+  else router.push({ name: 'SimulationRun', params: { simulationId: props.simulationId } })
+    .then(() => setFocus(props.simulationId, { batchId: a.value.batch_id, eventId: id }))
 }
 async function copy () {
   try {

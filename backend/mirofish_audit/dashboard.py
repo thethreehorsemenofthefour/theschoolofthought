@@ -385,7 +385,8 @@ def decisions_view(store: AuditStore, run_id: str) -> dict:
             assumptions.append({"id": record["assumption_id"], "text": record["text"]})
         elif kind in ("outcome", "outcome_unknown") and record.get("decision_id"):
             outcomes[record["decision_id"]] = {"known": kind == "outcome", "success": record.get("success"),
-                                               "result": record.get("result") or {}}
+                                               "result": record.get("result") or {},
+                                               "error": (record.get("result") or {}).get("error") or record.get("rejected")}
         elif kind == "annotation":
             annotations[record["decision_id"]] = {
                 "event_id": record["event_id"], "main_points": record.get("main_points", []),

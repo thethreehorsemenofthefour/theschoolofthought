@@ -3,7 +3,6 @@
     <header class="topbar">
       <router-link to="/" class="brand-link" aria-label="School of Thought home"><BrandMark /></router-link>
       <nav class="top-actions" aria-label="Site">
-        <ChainLink />
       </nav>
     </header>
 
@@ -43,7 +42,7 @@
             <div class="prompt-box">
               <p class="prompt-text">{{ typed }}<span class="caret" :class="{ done: pressed }" aria-hidden="true"></span></p>
               <div class="prompt-foot">
-                <div class="segmented" aria-hidden="true"><span class="seg">Gemini</span><span class="seg on">Better models</span></div>
+
                 <span class="foot-spacer"></span>
                 <span class="btn btn-primary" :class="{ pressed }">
                   Continue
@@ -73,7 +72,7 @@
 
         <!-- 03 Research -->
         <section id="research" data-id="research" class="chapter" :class="{ played: played.research }">
-          <ChapterHead n="03" title="It reads the sources, and checks the quotes." text="Searches, reads each page and keeps a fact only when its quote is on the page." />
+          <ChapterHead n="03" title="It reads the sources, and checks the quotes." />
           <div class="two-col">
             <div>
               <h3 class="block-title">Searches</h3>
@@ -96,43 +95,11 @@
               </ul>
             </div>
           </div>
-          <ul class="facts" :class="{ shown: factsShown }">
-            <li v-for="(f, i) in FACTS" :key="i" :style="{ '--i': i }">
-              <svg class="icon check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 5" /></svg>
-              <span>{{ f.claim }}</span>
-              <span class="cites"><span v-for="s in f.sources" :key="s" class="cite">S{{ s }}</span></span>
-            </li>
-          </ul>
-
-          <div class="panel attack reveal" style="--i: 3">
-            <div class="panel-head">
-              <div>
-                <p class="mono-label">Check it yourself</p>
-                <p class="panel-title">Find the private key behind this public key</p>
-              </div>
-              <button type="button" class="btn btn-primary" :disabled="bf.running" @click="bruteForce">
-                {{ bf.found ? 'Run again' : 'Search from key 1' }}
-              </button>
-            </div>
-            <p class="target"><span class="mono-label">Public key</span><code>{{ TARGET }}</code></p>
-            <ol v-if="bf.rows.length" class="guesses">
-              <li v-for="r in bf.rows" :key="r.k" :class="{ hit: r.hit }">
-                <span class="g-k">k = {{ r.k }}</span>
-                <code class="g-pub">{{ r.pub.slice(0, 18) }}…{{ r.pub.slice(-6) }}</code>
-                <span class="g-res">{{ r.hit ? 'match' : 'no' }}</span>
-              </li>
-            </ol>
-            <p v-if="bf.found" class="attack-result" role="status">
-              Found on guess {{ bf.found }}, in {{ bf.ms < 1 ? 'under a millisecond' : `${bf.ms.toFixed(1)} ms` }} of maths.
-              A key drawn at random would take about 5.8 × 10<sup>76</sup> guesses.
-            </p>
-            <p v-else class="panel-help">Real secp256k1 arithmetic in your browser: it computes k·G for k = 1, 2, 3, … and compares.</p>
-          </div>
         </section>
 
         <!-- 04 Cast -->
         <section id="cast" data-id="cast" class="chapter" :class="{ played: played.cast }">
-          <ChapterHead n="04" title="It casts everyone who would weigh in." text="Ten roles from the brief become agents with their own personas." />
+          <ChapterHead n="04" title="It casts everyone who would weigh in." />
           <ul class="roles">
             <li v-for="(r, i) in CAST" :key="r.id" class="role reveal" :class="{ lone: r.stance > 0 }" :style="{ '--i': i + 2 }">
               <span class="avatar" :class="r.kind" aria-hidden="true">{{ initials(r.name) }}</span>
@@ -149,7 +116,7 @@
 
         <!-- 05 Simulation -->
         <section id="simulation" data-id="simulation" class="chapter" :class="{ played: played.simulation }">
-          <ChapterHead n="05" title="Then they argue." text="Three rounds in Info Plaza and Topic Community. Click a post to see the record behind it." />
+          <ChapterHead n="05" title="Then they argue." />
           <div class="sim">
             <div class="feed">
               <template v-for="(round, r) in ROUNDS" :key="r">
@@ -240,12 +207,10 @@
             <div class="panel verify-panel">
               <div class="verify-controls">
               <p class="mono-label">Record {{ leafIdx + 1 }} of {{ block.records.length }} · {{ agent(current.agent).name }}</p>
-              <label class="field-label" for="tamper">What was said</label>
-              <textarea id="tamper" v-model="editText" class="plain-input" rows="3" :disabled="!current.content"
+              <textarea id="tamper" v-model="editText" aria-label="What was said" class="plain-input" rows="3" :disabled="!current.content"
                         :placeholder="current.content ? '' : `A ${current.action} has no text; pick a post`"></textarea>
               <p class="tamper-line">
                 <span v-if="tampered" class="edited">Edited</span>
-                <span v-else class="panel-help">Change a word, then verify again.</span>
                 <button v-if="tampered" type="button" class="link-btn" @click="resetEdit">Undo the change</button>
               </p>
               <button type="button" class="btn btn-primary" :disabled="verify.running" @click="runVerify">
@@ -253,8 +218,7 @@
               </button>
               </div>
               <div class="verify-result">
-              <p v-if="!verify.trail.length" class="panel-help">Verifying recomputes the path from this record up to the root, using the sibling hashes, and compares it with the root in the memo.</p>
-              <ol v-else class="steps">
+              <ol v-if="verify.trail.length" class="steps">
                 <li v-for="(h, k) in verify.trail" :key="k" :class="{ shown: verify.shown > k }">
                   <span class="step-label">{{ k === 0 ? 'leaf = H(00 ‖ record id)' : `node = H(01 ‖ ${verify.sides[k - 1] === 'left' ? 'sibling ‖ node' : 'node ‖ sibling'})` }}</span>
                   <code>{{ short(h, 12) }}</code>
@@ -271,7 +235,7 @@
 
         <!-- 07 Verdict -->
         <section id="verdict" data-id="verdict" class="chapter" :class="{ played: played.verdict }">
-          <ChapterHead n="07" title="The verdict." text="The report weighs the run against the decision, not the loudest voice." />
+          <ChapterHead n="07" title="The verdict." />
           <div class="verdict reveal" style="--i: 2">
             <p class="verdict-word">No.</p>
             <p class="verdict-text">4 is a valid key and a terrible one. It is found on the fourth guess; a random key needs about 5.8 × 10<sup>76</sup>.</p>
@@ -330,32 +294,31 @@
               Rehearse a decision
               <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" /></svg>
             </router-link>
-            <router-link to="/chain" class="btn btn-secondary">Open a real run's chain</router-link>
           </div>
         </section>
       </main>
     </div>
+    <SwarmMark />
   </div>
 </template>
 
 <script setup>
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import BrandMark from '../components/BrandMark.vue'
+import SwarmMark from '../components/SwarmMark.vue'
 import { PhArrowDown, PhArrowRight } from '@phosphor-icons/vue'
 import { peekReasoningCheck } from '../api/audit'
 import { getHistory } from '../api/history'
-import ChainLink from '../components/chain/ChainLink.vue'
 import {
-  ASSUMPTIONS, CAST, EVENT, FACTS, PROMPT, QUESTIONS, RESTATED, ROUNDS, SEARCHES, SOURCES
+  ASSUMPTIONS, CAST, EVENT, PROMPT, QUESTIONS, RESTATED, ROUNDS, SEARCHES, SOURCES
 } from '../demo/keyDemo'
 import {
-  base58, compressed, memo, merkleLevels, merkleProof, nextMultiple, publicKeyOf, recordId, sha256, verifySteps
+  base58, memo, merkleLevels, merkleProof, recordId, sha256, verifySteps
 } from '../demo/chainMath'
 
 const ChapterHead = defineComponent({
   props: { n: String, title: String, text: String },
   setup: props => () => h('div', { class: 'chapter-head' }, [
-    h('p', { class: 'kicker reveal', style: '--i: 0' }, props.n),
     h('h2', { class: 'title reveal', style: '--i: 0' }, props.title),
     props.text ? h('p', { class: 'chapter-text reveal', style: '--i: 1' }, props.text) : null
   ])
@@ -452,7 +415,6 @@ function playQuestions () {
 // 03 research
 const searchState = reactive(SEARCHES.map(() => 'queued'))
 const sourceState = reactive(SOURCES.map(() => 'queued'))
-const factsShown = ref(false)
 function playResearch () {
   SEARCHES.forEach((_, i) => {
     later(() => { searchState[i] = 'searching' }, 200 + i * 420)
@@ -463,28 +425,6 @@ function playResearch () {
     later(() => { sourceState[i] = 'reading' }, base + i * 360)
     later(() => { sourceState[i] = 'read' }, base + 700 + i * 360)
   })
-  later(() => { factsShown.value = true }, base + 900 + SOURCES.length * 360)
-}
-
-const TARGET = publicKeyOf(4)
-const bf = reactive({ running: false, rows: [], found: null, ms: 0 })
-async function bruteForce () {
-  bf.running = true
-  bf.rows = []
-  bf.found = null
-  let point = null
-  let maths = 0
-  for (let k = 1; k <= 16; k++) {
-    const t0 = performance.now()
-    point = nextMultiple(point)
-    const pub = compressed(point)
-    maths += performance.now() - t0
-    const hit = pub === TARGET
-    bf.rows.push({ k, pub, hit })
-    if (hit) { bf.found = k; bf.ms = maths; break }
-    await sleep(320)
-  }
-  bf.running = false
 }
 
 // 05 simulation
@@ -703,8 +643,6 @@ onBeforeUnmount(() => {
 .top-link { font: 500 14px var(--sans); color: var(--ink-2); text-decoration: none; }
 .top-link:hover { color: var(--ink); }
 .demo-pill { font: 600 12px var(--mono); letter-spacing: 0.06em; color: var(--ink); border: 1px solid var(--ink); padding: 5px 8px; border-radius: 7px; }
-.top-actions :deep(.chain-link) { height: 32px; padding: 0 10px; border-radius: 8px; border-color: var(--line-2); background: var(--surface); }
-.top-actions :deep(.chain-link:hover) { border-color: var(--ink); background: var(--ink); }
 
 /* layout: chapter rail + story */
 .layout { max-width: 1320px; margin: 0 auto; padding: 0 40px; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 80px; }
@@ -789,9 +727,6 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .caret.done { opacity: 0; animation: none; }
 .prompt-foot { display: flex; align-items: center; gap: 12px; padding: 10px 12px 12px; }
 .foot-spacer { flex: 1; }
-.segmented { display: inline-flex; padding: 3px; gap: 2px; background: var(--wash); border-radius: 10px; }
-.seg { padding: 7px 12px; border-radius: 7px; font: 500 13px/1 var(--sans); color: var(--muted); }
-.seg.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(22, 22, 22, 0.12); }
 .btn.pressed { animation: press 0.5s var(--ease); }
 
 /* 02 questions */

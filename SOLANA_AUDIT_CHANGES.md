@@ -889,6 +889,158 @@ landing and demo copy, locale strings and the transaction view. Internal names s
   sentence; none of the changed answers mentioned it; 86% were readable from
   activations before reasoning). It links to the full page.
 
+## 25. Chain analysis under the report; no standalone chain page
+
+**Chain analysis** (`components/ChainAnalysis.vue`, shown under a finished report). It
+uses the run's decisions and the knowledge graph:
+- **Propagation:** a breadth-first search over who reacted to which decision, starting
+  from the five decisions with the largest reaction trees, drawn hop by hop.
+- **QuickSearch:** instant search over graph nodes (name, summary, type) and facts.
+- **Graph neural network:** two graph-convolution layers (symmetric-normalised, no
+  trained weights) over the influence graph, applied to each agent's mean stance;
+  PageRank sets node size.
+
+**Removed:**
+- **Standalone chain page:** the `/chain` route, `ChainView.vue` and the header
+  `ChainLink.vue` are gone. The sidebar is the only chain view; the standalone
+  transaction page opens the run page with the block or record focused.
+- **Navigation:** the demo header's "New decision" and DEMO links, and the report's
+  "Chat with the agents" button.
+- **Endpoint text:** the endpoint and description lines on the Step 1 and Step 2 cards.
+
+**Other changes:**
+- **Research:** up to 25 searches (no fixed count asked for) and up to 20 sources read.
+- **GraphRAG build:** shows the chunk being processed (number and opening words) and the
+  entities the last chunk produced (local Graphiti only).
+- **Step 2:** persona cards show initials, name and role only; topic chips are no longer blue.
+
+## 26. Agents that remember, refuse repeats, and react to events
+
+An assessment of the microreactor run found consensus amplification: actors restating
+the same cautious position, no evolution between rounds, no strategic conflict, self-likes,
+and misattributed facts. Changes, by cause:
+
+**Empty rounds (17 of 25 had no decisions).** Rounds advance the clock one hour each, and
+nobody was active after 21:00 or before 08:00, so a 25-round cap spent most rounds asleep.
+Now the clock skips hours when no agent is active, and if the activity draw picks nobody at
+an active hour one awake agent still acts (`run_parallel_simulation.py`).
+
+**Duplicate R0/R2 posts.** A replay bug, not duplicate generation: the seed posts were
+logged by hand, but the database cursor was not moved past them, so the first active round
+read them again. Fixed; the audit trail had them once all along.
+
+**Repetition and self-engagement** (`mirofish_audit/runtime.py`, `capture.py`). Before an
+action runs, the audit layer checks it:
+- A post, comment or quote that repeats what the same agent already said (same opening,
+  shared phrases, or the same vocabulary) is refused.
+- Liking, voting on or reposting your own post, or following or muting yourself, is refused.
+A refusal is recorded as a decision with a failed outcome and its reason, so it is on chain,
+and the agent gets the reason back as the tool result. The dashboard exposes it as
+`outcome.error`.
+
+**Persistent state** (`Runtime.state_card`). Each turn's prompt ends with the agent's record:
+its latest annotated stance and main points, how often it has posted and its last post,
+what others posted since its last turn, and any scheduled event, plus the rules (no restating;
+act only on new information, a changed position, a commitment or an offer; otherwise
+`do_nothing`; attribute statements to who made them). It is appended to a copy of the
+turn's last message, so it never enters the agent's memory.
+
+**Consequential events.** The config generator now plans 3–6 scheduled events (funding
+decisions, overruns, rulings, rival bids, opposition, price moves) at fractions of the run,
+each posted by the actor who would announce it. The runner posts them at the matching
+round in both worlds; they are logged as that round's actions and shown to the other
+agents as "New development".
+
+**Factual grounding.** Persona generation now attributes products, projects and figures
+only to the organisation the context gives them to, invents no numbers, and gives each
+entity its own interests and points of disagreement.
+
+**Measuring decision change.** The chain analysis under the report opens with "Decision
+movement": mean stance per round, how many agents changed position (a move of 0.3 or
+more against their previous mean), and how many actions were refused.
+
+**Also in this round:** "Generate report" is enabled as soon as every world has run its
+last round, while the process stays up for memory writes and interviews; the sidebar's
+stat row wraps to two columns when the sidebar is narrow; the demo's prompt card has no
+model switch.
+
+## 27. Agents hold their positions; the report starts when the rounds are in
+
+**Convergence.** Agents drifted to the same cautious consensus because nothing anchored
+them: personas described style and background, the feed showed everyone the same popular
+posts, and each turn only asked for "social media actions".
+- **A position per agent** (`AgentActivityConfig`): `stance_score` (−1 to 1), `wants`,
+  `red_lines` and `would_change_if`, generated with the agent configs from the decision
+  question and the entity's own interests. The generator is told positions must differ,
+  with some entities clearly for and some clearly against.
+- **The state card holds the line** (`Runtime.state_card`): every turn repeats the position,
+  and if the agent's annotated stance has drifted more than 0.4 from it, tells the agent
+  to return to its position unless a development met its condition. The rules now start with
+  "hold your position unless your condition is met; agreement is not a goal; before you
+  agree with anyone, answer the post you most disagree with."
+- **Personas know the decision:** the persona generator receives the simulation requirement
+  and asks for the entity's own position, conditions and what would change its mind.
+
+**Only words get a stance.** The annotator scored likes, reposts and follows too, and since
+it never sees what they pointed at, each came out 0.0 and pulled every average to neutral.
+It now scores posts, comments, quotes and interviews only (`Runtime.SCORED_ACTIONS`).
+
+**Landing page and demo.** The second line of the heading is muted, the prompt card sits on
+a deeper shadow with a faint warm wash behind the hero, example chips show an arrow on
+hover, and a small swarm of fish silhouettes, each facing its own way, drifts in the
+bottom-right corner of the landing and demo pages (`components/SwarmMark.vue`; hidden on
+phones and still under reduced motion).
+
+**Report gate.** `POST /api/report/generate` refused with 409 while the run was not in a
+terminal status, and the process stays alive after the rounds for interviews. The report
+reads the database and the audit trail, so it may start once every world has run its last
+round (`SimulationRunner._check_all_platforms_completed`), even while the graph backlog
+drains. Both checks in the endpoint use this rule.
+
+## 28. The report says what the cast decided
+
+The generic report path was a stub left from the AMM demo: it refused to recommend
+("needs an economic model"), and its wording leaked that demo into every decision
+("tagged for launching this quarter", "Wait a quarter", "Coinbase only").
+
+`decision_report.SimulatedDecision` now writes the report for any question that is not the
+market-making demo, from the audit trail and the agents' positions in `simulation_config.json`:
+- **Verdict:** where the cast ended (agents for, against, undecided, from where they started
+  and the mean's move), what the agent who decides ended on (the agent named earliest in the
+  question), how many held and how many moved, the brief's options, and one line on how far
+  to trust it (scored decisions, rounds, tagger, both-sides agents, refused actions).
+- **How the decision moved:** a table per round (scored, for, against, mean, agents who changed
+  position, the scheduled event posted that round), the largest swing and what preceded it,
+  and each event with the mean before and after.
+- **Who held and who moved:** movers with their biggest step and what they saw just before it
+  (the event or the most-reacted post), plus their stated condition for changing; holders with
+  their stated position.
+- **Arguments that carried:** the most-reacted posts for, against and overall, verbatim with
+  record ids; the assumptions cited and which side cited them.
+- **What would change the outcome:** the conditions the agents on each side gave, and the
+  assumptions each side's case rests on.
+- **Limits:** one scenario, model-read stance (likes and reposts unscored), personas of real
+  organisations, drift, refused actions, rejected turns.
+
+Nothing in it is generated by a model; every number comes from the records. The AMM demo
+keeps its economic model (`DecisionAnalysis`) when the brief is about market making.
+
+## 29. The landing is one box
+
+Five variations were built at `/1` to `/5` (`views/landing/`, shared logic in
+`composables/landingCompose.js`); the first became the landing. The compose stage of
+`Home.vue` is now the heading, one prompt box and history:
+- The paperclip in the box is the upload indicator (click or drop PDF, Markdown, text).
+  Attached files show as chips. With files, the prompt is what the simulation should
+  answer and Continue goes straight to the project build; without, it asks the questions.
+- `ModelSwitch.vue`: the white ink slides under the chosen profile, pulses while the
+  server answers, and arrow keys move between options.
+- `FishStream.vue`: plain fish drifting down an S-shaped stream on the right, in loose
+  schools (seeded, SMIL motion paths), behind the content. It replaces the corner swarm
+  on the landing; the demo page keeps its own.
+- Gone from the landing: the lede, examples, field labels and helper lines, the keyboard
+  hint, the "Upload it instead" dropdown and the "How it works" rail on the first screen.
+
 ## File inventory relative to the baseline
 
 | Changed original files | Change |

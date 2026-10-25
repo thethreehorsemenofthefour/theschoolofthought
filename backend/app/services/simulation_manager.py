@@ -7,6 +7,7 @@ Uses preset scripts + LLM-generated configuration parameters
 import os
 import json
 import shutil
+from ..models.project import ProjectManager
 from typing import Dict, Any, List, Optional
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -331,7 +332,9 @@ class SimulationManager:
                 )
             
             # Pass graph_id to enable Zep retrieval for richer context
-            generator = OasisProfileGenerator(graph_id=state.graph_id)
+            project = ProjectManager.get_project(state.project_id)
+            generator = OasisProfileGenerator(graph_id=state.graph_id,
+                                              decision=getattr(project, "simulation_requirement", None))
             
             def profile_progress(current, total, msg):
                 if progress_callback:

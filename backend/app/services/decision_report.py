@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 import statistics
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Callable, Optional
 
 WORLD_NAMES = {"twitter": "Info Plaza", "reddit": "Topic Community"}
@@ -356,6 +356,9 @@ def evidence(view: dict, brief: str = "") -> dict:
         "real_names": real_names,
         "drift": drift,
         "capture_errors": len(view.get("capture_errors") or []),
+        "all_decisions": view.get("decisions", []),
+        "refused": sum(1 for d in view.get("decisions", [])
+                       if (d.get("outcome") or {}).get("success") is False and (d.get("outcome") or {}).get("error")),
     }
 
 
@@ -373,10 +376,9 @@ def pick_quotes(ev: dict, limit: int = 3) -> list[dict]:
                 picks.append({"decision": d, "why": why, "reactions": size(d)})
                 return
 
-    take([d for d in pool if (stance(d) or 0) > 0], "tagged for launching")
+    take([d for d in pool if (stance(d) or 0) > 0], "tagged for")
     take([d for d in pool if (stance(d) or 0) < 0], "tagged against")
-    take([d for d in pool if re.search(r"\bfee|undercut|defend|tighten|rout", d.get("content") or "", re.I)],
-         "about fees, defence or routing")
+    take(pool, "most reacted to")
     return picks[:limit]
 
 
@@ -699,11 +701,376 @@ class DecisionAnalysis:
         return "\n".join(f"- **{title}.** {body}" for title, body in checks)
 
 
+
+# ═══════════════════════════════════════════════════════════════
+# Simulated decision: any question that is not the market-making demo
+# ═══════════════════════════════════════════════════════════════
+
+OPTIONS_LINE = re.compile(r"^\s*options?\s*:\s*$", re.I | re.M)
+
+
+def options_from_brief(brief: str) -> list[str]:
+    """The brief's option list ("Options:" followed by "- ..." lines), if it has one."""
+    if not brief:
+        return []
+    m = OPTIONS_LINE.search(brief)
+    if not m:
+        return []
+    out = []
+    for line in brief[m.end():].splitlines():
+        if not line.strip():
+            if out:
+                break
+            continue
+        if line.lstrip().startswith(("-", "*")):
+            out.append(line.lstrip(" -*").strip())
+        else:
+            break
+    return out[:6]
+
+
+def lean(s: float) -> str:
+    return "for" if s > 0.15 else "against" if s < -0.15 else "undecided"
+
+
+def _short(text: str, n: int = 110) -> str:
+    text = re.sub(r"\s+", " ", text or "").strip()
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+@dataclass
+class SimulatedDecision:
+    """What the simulated cast decided, how it moved, who held and who moved, and why."""
+    requirement: str
+    ev: dict
+    positions: dict = field(default_factory=dict)  # agent_id -> agent config (stance_score, wants, red_lines, would_change_if)
+    brief: str = ""
+    model: bool = False
+    inputs: list = field(default_factory=list)
+
+    def __post_init__(self):
+        ev = self.ev
+        self.names = dict(ev["names"])
+        for d in ev.get("all_decisions", []):  # event posters may never have made a scored decision
+            if d.get("agent") and d.get("agent_id") is not None:
+                self.names.setdefault(d["agent_id"], d["agent"])
+        self.scored = sorted(
+            [d for d in ev["decisions"]
+             if isinstance((d.get("annotation") or {}).get("stance"), (int, float)) and d.get("round") is not None],
+            key=lambda d: (d["round"], d.get("timestamp") or ""))
+        self.traj = defaultdict(list)
+        for d in self.scored:
+            self.traj[d["agent_id"]].append((d["round"], d["annotation"]["stance"], d))
+        self.events = [d for d in ev.get("all_decisions", [])
+                       if d.get("summary_source") == "system" and (d.get("round") or 0) >= 1 and d.get("content")]
+        self.rounds = sorted({d["round"] for d in self.scored})
+        self.decider = self._decider()
+        self.options = options_from_brief(self.brief)
+
+    # ---- who decides, where everyone started and ended -----------------
+    def _decider(self):
+        question = (self.ev.get("question") or "").lower()
+        best = None
+        for agent_id, name in self.names.items():
+            plain = re.sub(r"\s*\(.*\)", "", name or "").strip().lower()
+            if len(plain) < 3:
+                continue
+            at = question.find(plain)
+            if at >= 0 and (best is None or at < best[0]):
+                best = (at, agent_id)
+        return best[1] if best else None
+
+    def first_last(self) -> dict:
+        return {a: (pts[0][1], pts[-1][1], len(pts)) for a, pts in self.traj.items() if pts}
+
+    def _tally(self, index: int):
+        vals = [v[index] for v in self.first_last().values()]
+        return Counter(lean(s) for s in vals), (statistics.mean(vals) if vals else None)
+
+    def overall(self) -> str:
+        end, _ = self._tally(1)
+        n = sum(end.values())
+        if not n:
+            return "undecided"
+        if end["for"] > end["against"] and end["for"] * 2 >= n:
+            return "for"
+        if end["against"] > end["for"] and end["against"] * 2 >= n:
+            return "against"
+        return "split"
+
+    def _round_mean(self, agent_id: int, round_no: int):
+        vals = [s for r, s, _ in self.traj[agent_id] if r == round_no]
+        return statistics.mean(vals) if vals else None
+
+    def per_round(self) -> list[dict]:
+        """Scored decisions, stance and position changes per round, with that round's events."""
+        rows = []
+        previous = {}
+        for r in self.rounds:
+            here = [d for d in self.scored if d["round"] == r]
+            vals = [d["annotation"]["stance"] for d in here]
+            moved = 0
+            for agent_id in {d["agent_id"] for d in here}:
+                now = self._round_mean(agent_id, r)
+                before = previous.get(agent_id)
+                if before is not None and now is not None and abs(now - before) >= 0.3:
+                    moved += 1
+                previous[agent_id] = now
+            rows.append({"round": r, "n": len(here), "for": sum(1 for v in vals if v > 0.15),
+                         "against": sum(1 for v in vals if v < -0.15), "mean": statistics.mean(vals),
+                         "moved": moved, "events": [e for e in self.events if e.get("round") == r]})
+        return rows
+
+    def movers_and_holders(self):
+        movers, holders = [], []
+        for agent_id, (first, last, n) in self.first_last().items():
+            delta = last - first
+            if abs(delta) >= 0.3:
+                movers.append((agent_id, first, last, n))
+            elif n >= 2 and abs(delta) < 0.15:
+                holders.append((agent_id, first, last, n))
+        movers.sort(key=lambda m: -abs(m[2] - m[1]))
+        holders.sort(key=lambda h: -h[3])
+        return movers, holders
+
+    def _biggest_step(self, agent_id: int):
+        """The round where this agent's stance moved most, and what it saw just before."""
+        pts = self.traj[agent_id]
+        best, best_round, prev = 0.0, None, None
+        for r in sorted({r for r, _, _ in pts}):
+            now = self._round_mean(agent_id, r)
+            if prev is not None and abs(now - prev) > abs(best):
+                best, best_round = now - prev, r
+            prev = now
+        if best_round is None:
+            return None
+        event = next((e for e in self.events if e.get("round") in (best_round, best_round - 1)), None)
+        if event:
+            return best_round, best, f"after {self._name(event.get('agent_id'))} announced \"{_short(event['content'], 120)}\""
+        reactions = self.ev["reactions"]
+        others = [d for d in self.ev["decisions"] if d.get("round") in (best_round, best_round - 1)
+                  and d.get("agent_id") != agent_id and d.get("content") and d.get("action") in QUOTE_ACTIONS]
+        if others:
+            top = max(others, key=lambda d: (len(reactions.get(d["event_id"], [])), d.get("round") or 0))
+            return best_round, best, f"after {self._name(top.get('agent_id'))} wrote \"{_short(top['content'], 120)}\""
+        return best_round, best, "with no event or post that round to account for it"
+
+    def _name(self, agent_id):
+        return self.names.get(agent_id) or f"agent {agent_id}"
+
+    def _position(self, agent_id) -> dict:
+        return self.positions.get(agent_id) or {}
+
+    # ---- sections --------------------------------------------------------
+    def sections(self) -> list[tuple[str, str]]:
+        return [("Verdict", self.verdict()),
+                ("How the decision moved", self.movement()),
+                ("Who held and who moved", self.people()),
+                ("Arguments that carried", self.arguments()),
+                ("What would change the outcome", self.triggers()),
+                ("Limits", self.limits())]
+
+    def title(self) -> str:
+        return f"Decision analysis: {self.ev.get('question') or 'the decision'}"
+
+    def summary(self) -> str:
+        fl = self.first_last()
+        if not fl:
+            return "The run produced no decisions that could be scored, so there is no simulated verdict."
+        start, start_mean = self._tally(0)
+        end, end_mean = self._tally(1)
+        n = len(fl)
+        how = {"for": "leans for", "against": "leans against", "split": "is split", "undecided": "is undecided"}[self.overall()]
+        text = (f"The simulated cast {how}: {end['for']} of {n} agents end for and {end['against']} against "
+                f"(from {start['for']} and {start['against']} at the start); the mean position went {start_mean:+.2f} → {end_mean:+.2f}.")
+        if self.decider in fl:
+            text += f" {self._name(self.decider)}, who decides, ends {lean(fl[self.decider][1])}."
+        return text
+
+    def verdict(self) -> str:
+        fl = self.first_last()
+        if not fl:
+            return ("**No scored decisions.** The run produced no posts, comments or quotes the observer could tag, "
+                    "so there is nothing to decide from. Check that the agents were active and that the observer model answered.")
+        start, start_mean = self._tally(0)
+        end, end_mean = self._tally(1)
+        n = len(fl)
+        how = {"for": "leans for", "against": "leans against", "split": "is split", "undecided": "is undecided"}[self.overall()]
+        movers, holders = self.movers_and_holders()
+        lines = [
+            f"**The simulated cast {how} on the question.** {end['for']} of {n} agents end for, {end['against']} against "
+            f"and {end['undecided']} undecided; they started {start['for']}, {start['against']} and {start['undecided']}. "
+            f"The mean position moved from {start_mean:+.2f} to {end_mean:+.2f} over {len(self.rounds)} rounds.",
+        ]
+        if self.decider in fl:
+            first, last, count = fl[self.decider]
+            pos = self._position(self.decider)
+            held = "held that line" if abs(last - first) < 0.15 else f"moved from {first:+.2f}"
+            lines.append(f"**{self._name(self.decider)}, who decides, ends {lean(last)} ({last:+.2f})** and {held} across "
+                         f"{count} scored decisions." + (f" Its position: {pos['wants']}" if pos.get("wants") else ""))
+        lines.append(f"**Positions:** {len(holders)} of {n} agents held their position through the run and {len(movers)} changed "
+                     f"it by 0.3 or more" + (f" ({', '.join(self._name(m[0]) for m in movers[:4])})." if movers else "."))
+        if self.options:
+            lines.append("**The brief's options:**\n" + "\n".join(f"- {chr(65 + i)}. {o.rstrip('.')}" for i, o in enumerate(self.options))
+                         + "\n\nStance is measured for or against the proposal as asked; \"against\" includes agents who prefer an alternative or waiting.")
+        lines.append(self._trust_line())
+        return "\n\n".join(lines)
+
+    def _trust_line(self) -> str:
+        ev = self.ev
+        tagger = ", ".join(ev["tagger"]) or "the observer model"
+        parts = [f"{len(self.scored)} scored decisions over {len(self.rounds)} rounds, tagged by {tagger}"]
+        if ev["flippers"]:
+            parts.append(f"{len(ev['flippers'])} agents were tagged on both sides")
+        if ev.get("refused"):
+            parts.append(f"{ev['refused']} actions were refused as repeats or self-votes")
+        return ("**How far to trust it:** " + "; ".join(parts) + ". One scenario, played by simulated agents: a rehearsal "
+                "of how the cast might argue, not a forecast.")
+
+    def movement(self) -> str:
+        rows = self.per_round()
+        if not rows:
+            return "No scored decisions."
+        table = ["| Round | Scored | For | Against | Mean | Changed position | Event |", "|---|---|---|---|---|---|---|"]
+        for r in rows:
+            event = "; ".join(f"{self._name(e.get('agent_id'))}: \"{_short(e['content'], 90)}\"" for e in r["events"]) or ""
+            table.append(f"| R{r['round']} | {r['n']} | {r['for']} | {r['against']} | {r['mean']:+.2f} | {r['moved'] or ''} | {event} |")
+        parts = ["Each row is one round: how many decisions were scored, how they split, the mean stance, how many agents "
+                 "moved by 0.3 or more against their previous round, and any scheduled event posted that round.",
+                 "\n".join(table)]
+        swings = [(rows[i]["mean"] - rows[i - 1]["mean"], rows[i]) for i in range(1, len(rows))]
+        if swings:
+            delta, row = max(swings, key=lambda x: abs(x[0]))
+            cause = (f"after {self._name(row['events'][0].get('agent_id'))} announced \"{_short(row['events'][0]['content'], 120)}\""
+                     if row["events"] else "with no scheduled event that round")
+            parts.append(f"**Largest swing:** R{row['round']}, {delta:+.2f} on the mean, {cause}.")
+        if self.events:
+            effects = []
+            for e in self.events:
+                before = [r for r in rows if r["round"] < e["round"]]
+                after = [r for r in rows if r["round"] >= e["round"]][:2]
+                if before and after:
+                    effects.append(f"R{e['round']} {self._name(e.get('agent_id'))}: \"{_short(e['content'], 100)}\" → "
+                                   f"mean {before[-1]['mean']:+.2f} → {statistics.mean(r['mean'] for r in after):+.2f}")
+            if effects:
+                parts.append("**Events and what followed:**\n" + "\n".join(f"- {x}" for x in effects))
+        else:
+            parts.append("No scheduled events were posted during this run, so every move came from the agents' own exchanges.")
+        return "\n\n".join(parts)
+
+    def people(self) -> str:
+        movers, holders = self.movers_and_holders()
+        parts = []
+        if movers:
+            lines = []
+            for agent_id, first, last, n in movers[:6]:
+                pos = self._position(agent_id)
+                step = self._biggest_step(agent_id)
+                line = f"- **{self._name(agent_id)}**: {first:+.2f} → {last:+.2f} over {n} decisions"
+                if step:
+                    line += f"; the biggest step came in R{step[0]} ({step[1]:+.2f}) {step[2]}"
+                if pos.get("would_change_if"):
+                    line += f". Its stated condition for changing: {pos['would_change_if']}"
+                lines.append(line + ".")
+            parts.append("**Moved:**\n" + "\n".join(lines))
+        if holders:
+            lines = []
+            for agent_id, first, last, n in holders[:8]:
+                pos = self._position(agent_id)
+                line = f"- **{self._name(agent_id)}** held {lean(last)} ({last:+.2f}) across {n} decisions"
+                if pos.get("wants"):
+                    line += f": {pos['wants']}"
+                lines.append(line.rstrip(".") + ".")
+            parts.append("**Held:**\n" + "\n".join(lines))
+        single = [a for a, (f_, l_, n) in self.first_last().items() if n == 1]
+        if single:
+            parts.append(f"{len(single)} agents spoke once, so they have no trajectory: "
+                         + ", ".join(self._name(a) for a in single[:8]) + ("…" if len(single) > 8 else "") + ".")
+        return "\n\n".join(parts) or "No agent has more than one scored decision."
+
+    def arguments(self) -> str:
+        ev = self.ev
+        parts = []
+        picks = pick_quotes(ev)
+        if picks:
+            parts.append("Verbatim posts, with the record that anchors each on Solana. Written by simulated agents named "
+                         "after roles and organisations in the brief, not by the real companies or people.")
+            parts += [quote_block(p) for p in picks]
+        rows = sorted((a for a in ev["assumption_rows"] if a["n"]), key=lambda a: -a["n"])
+        if rows:
+            table = ["| Assumption | Cited | Cited mostly by |", "|---|---|---|"]
+            for a in rows[:8]:
+                side = "for" if a["mean"] is not None and a["mean"] > 0.15 else "against" if a["mean"] is not None and a["mean"] < -0.15 else "both sides"
+                table.append(f"| {a['id']} {_short(a['text'], 90)} | {a['n']} | {side} ({a['mean']:+.2f}) |")
+            parts.append("**Assumptions the arguments rested on:**\n\n" + "\n".join(table))
+        if ev["top_influencers"]:
+            parts.append("**Who drew the most reactions:** " + ", ".join(f"{n} ({c})" for n, c in ev["top_influencers"]) + ".")
+        return "\n\n".join(parts) or "No posts with text to quote."
+
+    def triggers(self) -> str:
+        fl = self.first_last()
+        parts = []
+        by_side = defaultdict(list)
+        for agent_id, (first, last, n) in fl.items():
+            cond = self._position(agent_id).get("would_change_if")
+            if cond:
+                by_side[lean(last)].append((self._name(agent_id), cond))
+        for side in ("against", "for", "undecided"):
+            if by_side.get(side):
+                parts.append(f"**What would move the agents now {side}:**\n"
+                             + "\n".join(f"- {name}: {cond.rstrip('.')}." for name, cond in by_side[side][:6]))
+        rows = [a for a in self.ev["assumption_rows"] if a["n"] and a["mean"] is not None]
+        if rows:
+            against = [a for a in rows if a["mean"] < -0.15]
+            for_ = [a for a in rows if a["mean"] > 0.15]
+            if against:
+                parts.append("**Assumptions the case against rests on** (if they held, the against side would weaken): "
+                             + "; ".join(f"{a['id']} {_short(a['text'], 80)}" for a in against[:4]) + ".")
+            if for_:
+                parts.append("**Assumptions the case for rests on** (if they failed, support would fall): "
+                             + "; ".join(f"{a['id']} {_short(a['text'], 80)}" for a in for_[:4]) + ".")
+        if not parts:
+            parts.append("The agents stated no conditions and cited no assumptions, so the run gives no triggers. "
+                         "Give the cast positions (wants, red lines, what would change their mind) and run again.")
+        return "\n\n".join(parts)
+
+    def limits(self) -> str:
+        ev = self.ev
+        checks = [
+            ("One scenario", "The run played the brief's announcement and the scheduled events. The alternatives were not run "
+                             "side by side, so this shows how the cast argues about the proposal, not which option is best."),
+            ("Stance is a model's reading", f"Each decision's for/against tag comes from {', '.join(ev['tagger']) or 'the observer model'}, "
+                                           "reading the agent's stated reasons. Likes, reposts and follows are not scored."),
+        ]
+        if ev["real_names"]:
+            checks.append(("Agents play real organisations",
+                           f"{', '.join(ev['real_names'])} are personas built from the brief. Their posts show how a language "
+                           "model imagines them, not what they would do."))
+        if ev["drift"]:
+            d = ev["drift"][0]
+            checks.append(("Some agents lost their persona",
+                           f"{len(ev['drift'])} post{'s speak' if len(ev['drift']) != 1 else ' speaks'} as a different organisation "
+                           f"(for example {d.get('agent')} writing \"{(d.get('content') or '')[:60]}…\")."))
+        if ev.get("refused"):
+            checks.append(("Refused actions", f"{ev['refused']} actions were refused as repeats or self-votes and never ran; "
+                                              "they are on chain as failed outcomes."))
+        if ev["capture_errors"]:
+            checks.append(("Rejected turns", f"{ev['capture_errors']} agent turns produced no valid action and are excluded."))
+        return "\n".join(f"- **{title}.** {body}" for title, body in checks)
+
 def build(requirement: str, view: dict, brief: str = "", llm=None,
-          log: Callable[[str], None] = lambda m: None) -> DecisionAnalysis:
-    model = is_market_making(requirement, brief)
-    inputs = inputs_from_brief(brief, llm=llm, log=log) if model else list(DEFAULT_INPUTS)
-    return DecisionAnalysis(requirement=requirement, inputs=inputs, ev=evidence(view, brief), model=model)
+          log: Callable[[str], None] = lambda m: None, agent_configs=None):
+    """The market-making demo gets its economic model; every other question gets the simulated decision."""
+    ev = evidence(view, brief)
+    if is_market_making(requirement, brief):
+        return DecisionAnalysis(requirement=requirement, inputs=inputs_from_brief(brief, llm=llm, log=log), ev=ev, model=True)
+    positions = {}
+    for cfg in agent_configs or []:
+        try:
+            positions[int(cfg.get("agent_id"))] = cfg
+        except (TypeError, ValueError):
+            continue
+    return SimulatedDecision(requirement=requirement, ev=ev, positions=positions, brief=brief)
 
 
 # ═══════════════════════════════════════════════════════════════

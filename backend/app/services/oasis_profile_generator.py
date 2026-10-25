@@ -246,8 +246,10 @@ class OasisProfileGenerator:
         base_url: Optional[str] = None,
         model_name: Optional[str] = None,
         zep_api_key: Optional[str] = None,
-        graph_id: Optional[str] = None
+        graph_id: Optional[str] = None,
+        decision: Optional[str] = None
     ):
+        self.decision = decision  # the simulation requirement: personas take a position on it
         self.api_key = api_key or Config.LLM_API_KEY
         self.base_url = base_url or Config.LLM_BASE_URL
         self.model_name = model_name or Config.LLM_MODEL_NAME
@@ -713,9 +715,22 @@ class OasisProfileGenerator:
             "persona": entity_summary or f"{entity_name} is a {entity_type}."
         }
     
+    def _decision_block(self) -> str:
+        if not self.decision:
+            return ""
+        return ("\nDecision under discussion: " + self.decision[:600] + "\nIn the Stance section, state this entity's "
+                "own position on that decision from its own interests (what it gains, what it risks), the conditions it "
+                "would attach, and what would change its mind. It may disagree with everyone else.\n")
+
     def _get_system_prompt(self, is_individual: bool) -> str:
         """Get the system prompt"""
-        base_prompt = "You are an expert in generating social media user profiles. Generate detailed, realistic personas for public opinion simulation that reproduce the known real-world situation as faithfully as possible. You must return valid JSON, and no string value may contain unescaped newlines."
+        base_prompt = ("You are an expert in generating social media user profiles. Generate detailed, realistic personas "
+                       "for public opinion simulation that reproduce the known real-world situation as faithfully as possible. "
+                       "Attribute products, programmes, projects, sites, capacities and figures only to the organisation the "
+                       "context attributes them to; never present another organisation's product or project as this entity's "
+                       "own, and never state a number the context does not give. Give the entity its own interests: what it "
+                       "wants from this decision, what it stands to lose, what it would trade, and where it disagrees with "
+                       "others. You must return valid JSON, and no string value may contain unescaped newlines.")
         return f"{base_prompt}\n\n{get_language_instruction()}"
     
     def _build_individual_persona_prompt(
@@ -740,7 +755,7 @@ Entity attributes: {attrs_str}
 
 Context:
 {context_str}
-
+{self._decision_block()}
 Generate JSON with the following fields:
 
 1. bio: Social media bio, 200 characters
@@ -789,7 +804,7 @@ Entity attributes: {attrs_str}
 
 Context:
 {context_str}
-
+{self._decision_block()}
 Generate JSON with the following fields:
 
 1. bio: Official account bio, 200 characters, professional and appropriate

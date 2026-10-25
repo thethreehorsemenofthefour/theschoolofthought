@@ -256,7 +256,6 @@
           </section>
           <h4 class="list-h">Chain</h4>
           <FullChain :simulation-id="sim" />
-          <router-link class="dash-link" :to="{ name: 'Chain', params: { simulationId: sim } }">Chain dashboard <PhArrowUpRight :size="12" /></router-link>
         </template>
       </div>
     </aside>
@@ -551,7 +550,7 @@ function recordLine (r) {
 .icon { border: 1px solid var(--line-2); border-radius: 6px; background: #FFF; color: var(--ink); width: 28px; height: 28px; cursor: pointer; flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
 .icon:hover { border-color: var(--ink); }
 /* no scroll anchoring: the chain loads below the summary and must not drag the view down */
-.body { flex: 1; overflow-y: auto; overflow-anchor: none; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.body { flex: 1; overflow-y: auto; overflow-anchor: none; padding: 14px; display: flex; flex-direction: column; gap: 12px; container-type: inline-size; }
 .body > * { flex-shrink: 0; }
 .muted { color: var(--muted); font-size: 12px; margin: 0; }
 .mono { font-family: 'JetBrains Mono', monospace; }
@@ -645,6 +644,12 @@ h5 { font-size: 11px; color: var(--muted); font-weight: 600; margin: 2px 0 0; }
 .stat .v { font-size: 17px; font-weight: 600; line-height: 1.2; color: var(--ink); white-space: nowrap; }
 .stat .v small { font-size: 11px; font-weight: 400; color: var(--muted); }
 .stat .k { font-family: 'JetBrains Mono', monospace; font-size: 9px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 440px) {
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stat + .stat { border-left: 0; }
+  .stat:nth-child(2n) { border-left: 1px solid var(--line); }
+  .stat:nth-child(n + 3) { border-top: 1px solid var(--line); }
+}
 .stat.bad .v { color: var(--bad); }
 .chain-stat { background: var(--s-bg); box-shadow: inset 3px 0 0 var(--s); padding-left: 13px; }
 .chain-stat .v { font-size: 20px; color: var(--s); }

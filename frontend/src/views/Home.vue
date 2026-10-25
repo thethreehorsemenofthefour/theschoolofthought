@@ -1,6 +1,6 @@
 <template>
   <div class="landing">
-    <header class="topbar">
+    <header class="topbar" :class="{ plain: stage === 'compose' }">
       <button type="button" class="wordmark" aria-label="School of Thought home, start over" @click="startOver">
         <svg class="mark" viewBox="0 0 20 20" aria-hidden="true">
           <path d="M6 5.5v9M6 11.5c0-2.2 1.6-3 3.6-3H12" />
@@ -11,110 +11,48 @@
       <nav class="top-actions" aria-label="Site">
         <router-link class="top-link demo-link" to="/demo">DEMO</router-link>
         <a class="top-link" href="#history" @click.prevent="scrollToHistory">History</a>
-        <ChainLink />
       </nav>
     </header>
 
-    <main class="workspace">
+    <main class="workspace" :class="{ compose: stage === 'compose' }">
       <section class="stage-col">
-        <Transition name="stage" mode="out-in" @after-enter="placeInk">
+        <Transition name="stage" mode="out-in">
           <!-- 0. The prompt -->
           <div v-if="stage === 'compose'" key="compose" class="stage">
-            <p class="eyebrow reveal" style="--i: 0"><span class="eyebrow-dot" aria-hidden="true"></span>Decision rehearsal, on the record</p>
-            <h1 ref="heading" tabindex="-1" class="display reveal" style="--i: 1">Rehearse a decision<br>before you make it.</h1>
-            <p class="lede reveal" style="--i: 2">
-              Describe the call you're facing. School of Thought asks what it needs to know, researches the market with
-              cited sources, casts the people who would react, and simulates them. Every agent decision is hashed and
-              anchored on Solana, so you can check later who said what, and when.
-            </p>
+            <h1 ref="heading" tabindex="-1" class="display reveal" style="--i: 1">Rehearse a decision<br><em>before you make it.</em></h1>
 
-            <form class="composer reveal" style="--i: 3" novalidate @submit.prevent="toGrill()">
-              <label class="field-label" for="prompt">What are you deciding?</label>
-              <p id="prompt-help" class="field-help">One or two sentences. Say who decides and the options, if you know them.</p>
-              <div class="prompt-box" :class="{ invalid: !!error }">
-                <textarea
-                  id="prompt"
-                  ref="promptEl"
-                  v-model="prompt"
-                  rows="3"
-                  :maxlength="MAX_PROMPT"
-                  placeholder="Should our desk launch its own SOL-USDC pool this quarter, or keep quoting on Coinbase?"
-                  aria-describedby="prompt-help"
-                  :aria-invalid="!!error"
-                  @input="onPromptInput"
-                  @keydown="onPromptKey"
-                ></textarea>
-                <div class="prompt-foot">
-                  <div v-if="models" ref="segEl" class="segmented" role="radiogroup" aria-label="Models">
-                    <span class="seg-ink" :style="segInk" aria-hidden="true"></span>
-                    <button
-                      v-for="p in models.profiles"
-                      :key="p.id"
-                      :ref="el => { if (el) segButtons[p.id] = el }"
-                      type="button"
-                      role="radio"
-                      class="seg"
-                      :class="{ on: models.active === p.id }"
-                      :aria-checked="models.active === p.id"
-                      :disabled="!p.available || switching"
-                      :title="p.available ? p.description : `${p.label} are not configured on this server`"
-                      @click="chooseProfile(p.id)"
-                    >{{ p.label }}</button>
-                  </div>
-                  <span v-else-if="!modelsError" class="seg-skeleton skeleton" aria-hidden="true"></span>
-                  <span class="foot-spacer"></span>
-                  <span v-if="prompt.length > MAX_PROMPT - 400" class="count">{{ prompt.length }} / {{ MAX_PROMPT }}</span>
-                  <span class="hint" aria-hidden="true"><kbd>Ctrl</kbd><kbd>Enter</kbd></span>
-                  <button type="submit" class="btn btn-primary" :disabled="!canGrill">
-                    Continue
-                    <PhArrowRight class="icon arrow" :size="16" />
-                  </button>
-                </div>
-              </div>
-              <p v-if="error" class="field-error" role="alert">{{ error }}</p>
-            </form>
-
-            <div class="examples reveal" style="--i: 4">
-              <span class="examples-label">Examples</span>
-              <button v-for="ex in examples" :key="ex.label" type="button" class="chip" @click="useExample(ex)">{{ ex.label }}</button>
-            </div>
-
-            <details class="upload-alt reveal" style="--i: 5">
-              <summary>
-                <PhCaretRight class="icon chevron" :size="16" />
-                Already have a brief? Upload it instead
-              </summary>
-              <div class="upload-body">
-                <div
-                  class="dropzone"
-                  :class="{ over: dragOver }"
-                  role="button"
-                  tabindex="0"
-                  @click="fileInput?.click()"
-                  @keydown.enter.prevent="fileInput?.click()"
-                  @dragover.prevent="dragOver = true"
-                  @dragleave.prevent="dragOver = false"
-                  @drop.prevent="onDrop"
-                >
-                  <input ref="fileInput" type="file" multiple accept=".pdf,.md,.txt" hidden @change="e => addFiles(e.target.files)" />
-                  <PhUploadSimple class="icon upload" :size="16" />
-                  <span>Drop PDF, Markdown or text files, or <u>browse</u></span>
-                </div>
-                <ul v-if="files.length" class="file-list">
-                  <li v-for="(f, i) in files" :key="f.name + i">
-                    <span class="file-name">{{ f.name }}</span>
-                    <span class="file-size">{{ Math.max(1, Math.round(f.size / 1024)) }} KB</span>
-                    <button type="button" class="link-btn" :aria-label="`Remove ${f.name}`" @click="files.splice(i, 1)">Remove</button>
-                  </li>
-                </ul>
-                <label class="field-label" for="upload-req">What should the simulation answer?</label>
-                <textarea id="upload-req" v-model="uploadRequirement" class="plain-input" rows="2"
-                          placeholder="Simulate how the market reacts after we announce ... Predict whether we should ..."></textarea>
-                <button type="button" class="btn btn-secondary" :disabled="!files.length || !uploadRequirement.trim()" @click="uploadStart">
-                  Build from these files
+            <form
+              class="box reveal"
+              style="--i: 2"
+              :class="{ over: dragOver, invalid: !!error }"
+              novalidate
+              @submit.prevent="toGrill()"
+              @dragover.prevent="dragOver = true"
+              @dragleave.prevent="dragOver = false"
+              @drop.prevent="onDrop"
+            >
+              <textarea
+                id="prompt"
+                ref="promptEl"
+                v-model="prompt"
+                rows="3"
+                :maxlength="MAX_PROMPT"
+                placeholder="What are you deciding?"
+                aria-label="What are you deciding?"
+                :aria-invalid="!!error"
+                @input="onPromptInput"
+                @keydown="onPromptKey"
+              ></textarea>
+              <div class="foot">
+                <Attachments :files="files" @add="addFiles" @remove="removeFile" />
+                <ModelSwitch :models="models" :switching="switching" @choose="chooseProfile" />
+                <span class="grow"></span>
+                <button type="submit" class="go" :disabled="!canGrill" aria-label="Continue">
+                  <PhArrowRight :size="18" />
                 </button>
               </div>
-            </details>
+            </form>
+            <p v-if="error" class="field-error" role="alert">{{ error }}</p>
           </div>
 
           <!-- 1. Questions -->
@@ -426,7 +364,7 @@
         </Transition>
       </section>
 
-      <aside class="rail" aria-label="Pipeline">
+      <aside v-if="stage !== 'compose'" class="rail" aria-label="Pipeline">
         <p class="rail-label">{{ stage === 'compose' ? 'How it works' : 'Progress' }}</p>
         <ol class="trail">
           <li v-for="s in railSteps" :key="s.n" class="trail-step" :class="s.state" :aria-current="s.state === 'active' ? 'step' : undefined">
@@ -442,6 +380,8 @@
       </aside>
     </main>
 
+    <FishStream />
+
     <section id="history" class="history-wrap">
       <HistoryDatabase />
     </section>
@@ -451,23 +391,20 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { PhArrowRight, PhArrowUpRight, PhCaretRight, PhUploadSimple } from '@phosphor-icons/vue'
+import { PhArrowRight, PhArrowUpRight } from '@phosphor-icons/vue'
 import { markBriefLaunched } from '../api/history'
 import HistoryDatabase from '../components/HistoryDatabase.vue'
-import ChainLink from '../components/chain/ChainLink.vue'
 import { getModelSettings, getResearch, grillPrompt, setModelProfile, startResearch } from '../api/research'
 import { setPendingUpload } from '../store/pendingUpload'
+import FishStream from '../components/landing/FishStream.vue'
+import ModelSwitch from '../components/landing/ModelSwitch.vue'
+import Attachments from '../components/landing/Attachments.vue'
 
 const router = useRouter()
 const route = useRoute()
 const MAX_PROMPT = 4000
 const STORE_KEY = 'got.landing.v1'
 
-const examples = [
-  { label: 'Prop AMM on Solana', text: 'Should our prop trading desk launch its own SOL-USDC AMM on Solana this quarter, or keep quoting through Coinbase and Jupiter?' },
-  { label: 'GBP stablecoin', text: "Should a UK challenger bank issue a regulated GBP stablecoin in 2027, given the Bank of England's proposed holding limits?" },
-  { label: 'Card fees for small merchants', text: 'Should a European payments company raise card fees for small merchants by 0.2 percentage points next year, or hold prices to win share?' }
-]
 const phases = [{ id: 'plan', label: 'Plan' }, { id: 'search', label: 'Search' }, { id: 'read', label: 'Read' }, { id: 'write', label: 'Write' }]
 
 // state
@@ -501,14 +438,9 @@ const openSources = ref(new Set())
 const models = ref(null)
 const modelsError = ref('')
 const switching = ref(false)
-const segEl = ref(null)
-const segButtons = {}
-const segInk = ref({ opacity: 0 })
 
 const files = ref([])
-const uploadRequirement = ref('')
 const dragOver = ref(false)
-const fileInput = ref(null)
 
 // prompt
 const canGrill = computed(() => prompt.value.trim().length >= 12)
@@ -529,11 +461,6 @@ function onPromptKey (e) {
     toGrill()
   }
 }
-function useExample (ex) {
-  prompt.value = ex.text
-  error.value = ''
-  nextTick(() => { autosize(); promptEl.value?.focus() })
-}
 function editPrompt () {
   stage.value = 'compose'
   nextTick(() => { autosize(); promptEl.value?.focus() })
@@ -547,6 +474,13 @@ async function toGrill (force = false) {
     return
   }
   error.value = ''
+  if (files.value.length) {
+    // the files are the brief; the prompt is what the simulation should answer
+    setPendingUpload(files.value.slice(), text)
+    clearSaved()
+    router.push({ name: 'Process', params: { projectId: 'new' } })
+    return
+  }
   stage.value = 'grill'
   if (!force && grill.value && grillFor.value === text) return // same prompt: keep the questions and answers
   grilling.value = true
@@ -720,19 +654,19 @@ function startOver () {
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
-// upload instead
+// attached files
 function addFiles (list) {
-  files.value.push(...Array.from(list || []).filter(f => /\.(pdf|md|txt)$/i.test(f.name)))
+  const have = new Set(files.value.map(f => `${f.name}:${f.size}`))
+  Array.from(list || [])
+    .filter(f => /\.(pdf|md|txt)$/i.test(f.name) && !have.has(`${f.name}:${f.size}`))
+    .forEach(f => files.value.push(f))
+}
+function removeFile (i) {
+  files.value.splice(i, 1)
 }
 function onDrop (e) {
   dragOver.value = false
-  addFiles(e.dataTransfer.files)
-}
-function uploadStart () {
-  if (!files.value.length || !uploadRequirement.value.trim()) return
-  setPendingUpload(files.value, uploadRequirement.value.trim())
-  clearSaved()
-  router.push({ name: 'Process', params: { projectId: 'new' } })
+  addFiles(e.dataTransfer?.files)
 }
 
 // models
@@ -754,12 +688,6 @@ async function chooseProfile (id) {
     switching.value = false
   }
 }
-function placeInk () {
-  const btn = models.value && segButtons[models.value.active]
-  if (!btn || !segEl.value) return
-  segInk.value = { opacity: 1, width: `${btn.offsetWidth}px`, transform: `translateX(${btn.offsetLeft - 3}px)` }
-}
-watch(() => [models.value?.active, stage.value], () => nextTick(placeInk))
 
 // rail
 const railSteps = computed(() => {
@@ -850,13 +778,11 @@ onMounted(() => {
   else restore()
   loadModels()
   clockTimer = setInterval(() => { now.value = Date.now() }, 1000)
-  window.addEventListener('resize', placeInk)
   nextTick(autosize)
 })
 onBeforeUnmount(() => {
   stopPolling()
   clearInterval(clockTimer)
-  window.removeEventListener('resize', placeInk)
 })
 </script>
 
@@ -894,7 +820,9 @@ onBeforeUnmount(() => {
   background: rgba(250, 250, 250, 0.86);
   backdrop-filter: saturate(1.4) blur(10px);
   border-bottom: 1px solid var(--line);
+  transition: background 0.3s, border-color 0.3s;
 }
+.topbar.plain { background: transparent; backdrop-filter: none; border-bottom-color: transparent; }
 .wordmark {
   display: inline-flex; align-items: center; gap: 10px;
   border: 0; background: none; padding: 6px 4px; cursor: pointer;
@@ -907,8 +835,6 @@ onBeforeUnmount(() => {
 .top-link:hover { color: var(--ink); }
 .demo-link { font: 600 12px var(--mono); letter-spacing: 0.06em; color: var(--ink); border: 1px solid var(--ink); padding: 5px 8px; border-radius: 7px; transition: background 0.2s, color 0.2s; }
 .demo-link:hover { background: var(--ink); color: #FAFAFA; }
-.top-actions :deep(.chain-link) { height: 32px; padding: 0 10px; border-radius: 8px; border-color: var(--line-2); background: var(--surface); }
-.top-actions :deep(.chain-link:hover) { border-color: var(--ink); background: var(--ink); }
 
 /* workspace: wide stage, narrow rail */
 .workspace {
@@ -920,24 +846,24 @@ onBeforeUnmount(() => {
 }
 .stage-col { min-width: 0; }
 .stage { max-width: 740px; }
+.workspace, .history-wrap { position: relative; z-index: 1; }
+
+/* the prompt alone: one centred column, no rail */
+.workspace.compose { grid-template-columns: minmax(0, 1fr); gap: 0; max-width: 760px; min-height: 0; padding: 14vh 24px 110px; }
+.workspace.compose .stage { max-width: none; text-align: center; }
+.workspace.compose .display { font-size: clamp(40px, 5vw, 60px); margin-bottom: 40px; }
 
 /* type */
-.eyebrow {
-  display: inline-flex; align-items: center; gap: 10px;
-  font: 500 12px/1 var(--mono); letter-spacing: 0.04em; color: var(--muted);
-  margin-bottom: 28px;
-}
-.eyebrow-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
 .display {
   font: 500 clamp(40px, 4.6vw, 60px)/1.02 var(--sans);
   letter-spacing: -0.04em; color: var(--ink);
   margin-bottom: 24px;
 }
+.display em { font-style: normal; color: var(--muted); }
 .display:focus, .title:focus { outline: none; }
-.lede { font-size: 17px; line-height: 1.62; color: var(--ink-2); max-width: 60ch; margin-bottom: 40px; }
 .kicker { font: 500 12px/1 var(--mono); letter-spacing: 0.04em; color: var(--muted); margin-bottom: 12px; }
 .title { font: 500 32px/1.12 var(--sans); letter-spacing: -0.025em; }
-.mono-label, .rail-label, .examples-label {
+.mono-label, .rail-label {
   font: 500 11.5px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted);
 }
 .muted { color: var(--muted); }
@@ -947,52 +873,34 @@ onBeforeUnmount(() => {
 .field-help { font-size: 13.5px; color: var(--muted); margin-bottom: 12px; }
 .field-error { font-size: 13.5px; color: var(--danger); margin-top: 10px; }
 
-.prompt-box {
-  background: var(--surface);
-  border: 1px solid var(--line-2);
-  border-radius: 16px;
-  box-shadow: 0 1px 0 rgba(22, 22, 22, 0.03), 0 18px 40px -26px rgba(22, 22, 22, 0.28);
-  transition: border-color 0.25s var(--ease), box-shadow 0.25s var(--ease);
+.box {
+  text-align: left;
+  background: var(--surface); border: 1px solid var(--line-2); border-radius: 20px;
+  box-shadow: 0 1px 0 rgba(22, 22, 22, 0.03), 0 24px 56px -30px rgba(22, 22, 22, 0.35);
+  transition: border-color 0.25s var(--ease), box-shadow 0.25s var(--ease), background 0.2s;
 }
-.prompt-box:focus-within { border-color: var(--ink); box-shadow: 0 0 0 4px rgba(212, 83, 31, 0.1), 0 18px 40px -26px rgba(22, 22, 22, 0.3); }
-.prompt-box.invalid { border-color: var(--danger); }
-.prompt-box textarea {
-  display: block; width: 100%; min-height: 92px; resize: none;
+.box:focus-within { border-color: var(--ink); box-shadow: 0 0 0 4px rgba(212, 83, 31, 0.1), 0 18px 40px -26px rgba(22, 22, 22, 0.3); }
+.box.over { border-color: var(--ink); background: var(--accent-soft); }
+.box.invalid { border-color: var(--danger); }
+.box textarea {
+  display: block; width: 100%; min-height: 96px; resize: none;
   border: 0; outline: none; background: transparent;
-  padding: 18px 20px 6px;
-  font: 400 18px/1.5 var(--sans); color: var(--ink);
+  padding: 18px 20px 6px; font: 400 18px/1.5 var(--sans); color: var(--ink);
 }
-.prompt-box textarea::placeholder { color: var(--faint); }
-.prompt-foot { display: flex; align-items: center; gap: 12px; padding: 10px 12px 12px 12px; }
+.box textarea::placeholder { color: var(--faint); }
+.foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 10px 10px 10px; }
+.grow { flex: 1; }
+.go {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px; margin-left: auto; border-radius: 50%; border: 0; cursor: pointer;
+  background: var(--ink); color: var(--bg);
+  transition: background 0.2s, transform 0.15s var(--ease);
+}
+.go:hover:not(:disabled) { background: #2B2B2B; }
+.go:active:not(:disabled) { transform: scale(0.96); }
+.go:disabled { background: var(--line); color: var(--faint); cursor: not-allowed; }
 .foot-spacer { flex: 1; }
-.count { font: 12px var(--mono); color: var(--muted); }
-.hint { display: inline-flex; gap: 4px; }
-kbd {
-  font: 500 11px/1 var(--mono); color: var(--muted);
-  padding: 4px 6px; border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 5px; background: var(--bg);
-}
 
-/* model switch */
-.segmented {
-  position: relative; display: inline-flex; padding: 3px; gap: 2px;
-  background: var(--wash); border-radius: 10px;
-}
-.seg-ink {
-  position: absolute; top: 3px; bottom: 3px; left: 3px; border-radius: 7px;
-  background: var(--surface); box-shadow: 0 1px 2px rgba(22, 22, 22, 0.12), 0 0 0 1px rgba(22, 22, 22, 0.04);
-  transition: transform 0.45s var(--ease), width 0.45s var(--ease), opacity 0.2s;
-}
-.seg {
-  position: relative; z-index: 1;
-  border: 0; background: none; cursor: pointer;
-  padding: 7px 12px; border-radius: 7px;
-  font: 500 13px/1 var(--sans); color: var(--muted);
-  transition: color 0.2s;
-}
-.seg.on { color: var(--ink); }
-.seg:hover:not(:disabled):not(.on) { color: var(--ink-2); }
-.seg:disabled:not(.on) { cursor: not-allowed; opacity: 0.45; }
-.seg-skeleton { width: 176px; height: 32px; border-radius: 10px; }
 
 /* buttons */
 .btn {
@@ -1042,34 +950,7 @@ textarea.plain-input { resize: vertical; }
 .plain-input::placeholder { color: var(--faint); }
 .plain-input:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 4px rgba(212, 83, 31, 0.1); }
 
-/* examples */
-.examples { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 22px; }
-.examples-label { margin-right: 6px; }
 
-/* upload instead */
-.upload-alt { margin-top: 36px; border-top: 1px solid var(--line); padding-top: 18px; }
-.upload-alt summary {
-  display: inline-flex; align-items: center; gap: 6px; cursor: pointer; list-style: none;
-  font: 500 14px var(--sans); color: var(--ink-2);
-}
-.upload-alt summary::-webkit-details-marker { display: none; }
-.upload-alt summary:hover { color: var(--ink); }
-.chevron { transition: transform 0.3s var(--ease); }
-.upload-alt[open] .chevron { transform: rotate(90deg); }
-.upload-body { display: grid; gap: 12px; margin-top: 16px; max-width: 560px; }
-.dropzone {
-  display: flex; align-items: center; gap: 10px; cursor: pointer;
-  border: 1px dashed var(--line-2); border-radius: 12px; padding: 18px 16px;
-  font-size: 14px; color: var(--muted); background: var(--surface);
-  transition: border-color 0.2s, background 0.2s;
-}
-.dropzone:hover, .dropzone.over { border-color: var(--ink); color: var(--ink-2); }
-.dropzone.over { background: var(--accent-soft); }
-.file-list { list-style: none; display: grid; gap: 6px; }
-.file-list li { display: flex; align-items: center; gap: 10px; font-size: 14px; }
-.file-name { font-family: var(--mono); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-size { font: 12px var(--mono); color: var(--muted); margin-right: auto; }
-.upload-body .btn { justify-self: start; }
 
 /* stage heads and blocks */
 .stage-head { margin-bottom: 28px; }
@@ -1300,7 +1181,7 @@ textarea.plain-input { resize: vertical; }
 .trail-step.done .trail-detail { color: var(--ink-2); }
 
 /* history */
-.history-wrap { border-top: 1px solid var(--line); background: var(--surface); padding: 24px 0 40px; scroll-margin-top: 64px; }
+.history-wrap { border-top: 1px solid var(--line); padding: 24px 0 40px; scroll-margin-top: 64px; }
 
 /* skeletons and motion */
 .skeleton {
@@ -1328,7 +1209,7 @@ textarea.plain-input { resize: vertical; }
 @media (prefers-reduced-motion: reduce) {
   .reveal, .tab-panel, .pulse-dot, .phases li.active .phase-dot, .row.searching .row-dot,
   .trail-step.active .node::after, .skeleton, .pill.reading::after { animation: none !important; }
-  .stage-enter-active, .stage-leave-active, .seg-ink, .progress-fill { transition: none; }
+  .stage-enter-active, .stage-leave-active, .progress-fill { transition: none; }
 }
 
 /* narrower screens: one column, rail after the stage */
@@ -1341,14 +1222,9 @@ textarea.plain-input { resize: vertical; }
   .top-actions { gap: 12px; }
   .workspace { padding: 36px 16px 56px; }
   .display { font-size: 38px; }
-  .lede { font-size: 16px; margin-bottom: 32px; }
   .title { font-size: 26px; }
-  .prompt-box textarea { font-size: 16px; padding: 16px 16px 4px; }
-  .prompt-foot { flex-wrap: wrap; }
-  .segmented { order: -1; width: 100%; }
-  .segmented .seg { flex: 1; }
-  .hint { display: none; }
-  .prompt-foot .btn-primary { margin-left: auto; }
+  .workspace.compose { padding: 10vh 16px 72px; }
+  .box textarea { font-size: 16px; padding: 16px 16px 4px; }
   .q-why, .q-options { margin-left: 0; }
   .q-item .plain-input { margin-left: 0; width: 100%; }
   .plan-grid, .roles { grid-template-columns: minmax(0, 1fr); }

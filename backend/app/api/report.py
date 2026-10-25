@@ -29,6 +29,18 @@ logger = get_logger('mirofish.api.report')
 
 # ============== Report generation endpoints ==============
 
+
+def _rounds_done(run_state) -> bool:
+    """Every enabled world has run its last round; the process may still be up for interviews.
+    Anything that cannot be evaluated counts as not done, so the ordinary status gate applies."""
+    if run_state is None or not getattr(run_state, "simulation_id", None):
+        return False
+    try:
+        return bool(SimulationRunner._check_all_platforms_completed(run_state))
+    except Exception:
+        return False
+
+
 @report_bp.route('/generate', methods=['POST'])
 def generate_report():
     """
@@ -89,9 +101,12 @@ def generate_report():
             RunnerStatus.PAUSED,
             RunnerStatus.STOPPING,
         }
-        if updater is not None or (
+        # Every world has run its last round: the report can start while the process stays up for
+        # interviews and the graph backlog drains (the report reads the database and the audit trail)
+        rounds_done = _rounds_done(run_state)
+        if not rounds_done and (updater is not None or (
             run_state is not None and run_state.runner_status in active_statuses
-        ):
+        )):
             return jsonify({
                 "success": False,
                 "error": (
@@ -104,7 +119,7 @@ def generate_report():
             RunnerStatus.COMPLETED,
             RunnerStatus.STOPPED,
         }
-        if (
+        if not rounds_done and (
             run_state is None
             or run_state.runner_status not in successful_terminal_statuses
         ):
@@ -183,10 +198,11 @@ def generate_report():
                     "success": False,
                     "error": "The project graph changed while reporting was starting",
                 }), 409
-            if refreshed_updater is not None or (
+            refreshed_rounds_done = _rounds_done(refreshed_run_state)
+            if not refreshed_rounds_done and (refreshed_updater is not None or (
                 refreshed_run_state is not None
                 and refreshed_run_state.runner_status in active_statuses
-            ):
+            )):
                 return jsonify({
                     "success": False,
                     "error": (
@@ -195,7 +211,7 @@ def generate_report():
                     ),
                     "ingestion_pending": refreshed_updater is not None,
                 }), 409
-            if (
+            if not refreshed_rounds_done and (
                 refreshed_run_state is None
                 or refreshed_run_state.runner_status
                 not in successful_terminal_statuses

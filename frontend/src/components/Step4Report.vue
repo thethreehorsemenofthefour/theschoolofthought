@@ -63,11 +63,13 @@
           </div>
         </section>
       </div>
+      <ChainAnalysis v-if="isComplete && simulationId" :simulation-id="simulationId" />
     </article>
   </div>
 </template>
 
 <script setup>
+import ChainAnalysis from './ChainAnalysis.vue'
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { PhArrowRight, PhCaretDown } from '@phosphor-icons/vue'

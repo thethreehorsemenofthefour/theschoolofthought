@@ -66,7 +66,8 @@ seed brief ─▶ Step 1  ontology + graph (Graphiti on Neo4j, or Zep Cloud)
 | Step 4 report | `backend/app/services/report_agent.py`; decision questions use `services/decision_report.py` (rules, model, evidence, limits) |
 | Reasoning check (CoT vs. activations) | `experiments/cot_vs_interp/` (own venv with GPU PyTorch), page `views/ReasoningCheckView.vue`, API `/api/audit/<sim>/reasoning-check` |
 | Locale strings | `locales/en.json` (English only; the zh locale was removed) |
-| Landing: questions, research, brief | `frontend/src/views/Home.vue`, `backend/app/services/research_agent.py`, API `app/api/research.py` (`/api/research/{grill,start,<task>}`) |
+| Landing: prompt, questions, research, brief | `frontend/src/views/Home.vue` (the `/1` design: heading, prompt box with the attach indicator and model switch, history; files attached make the prompt the simulation question and skip to the project build), `backend/app/services/research_agent.py`, API `app/api/research.py` (`/api/research/{grill,start,<task>}`) |
+| Landing parts and variations `/1` to `/5` | `components/landing/{LandingNav,ModelSwitch,Attachments,FishStream}.vue`; `views/landing/Landing{1..5}.vue` with `composables/landingCompose.js` (Continue asks the questions and hands over to `/` at the questions stage) |
 | Model profiles (NVIDIA / Better models) | `app/utils/model_profiles.py`, `app/utils/responses_client.py`, API `app/api/settings.py` (`/api/settings/models`), routing in `app/api/llm_gateway.py` |
 | Brand | `frontend/src/components/BrandMark.vue` (GitOfThought mark in every header) |
 | History (briefs, projects, simulations) | `backend/app/api/history.py` (`/api/history`), saved research jobs in `uploads/research/`, `frontend/src/components/HistoryDatabase.vue` |
@@ -141,7 +142,7 @@ Components:
 - `FullChain.vue`, `BlockTree.vue`, `StanceBars.vue` and `StanceMeter.vue` draw
   the chain and stance.
 - `ProjectSimulations.vue` lists a project's simulations and how many runs each keeps.
-- The standalone dashboard `/chain/:sim` still exists. It accepts `?event=` and `?block=`.
+- There is no standalone chain page any more (`/chain` was removed); the sidebar is the chain view.
 - Old calls of the form `openAudit(sim, { type })` still work; they set the focus.
 
 ## Running everything locally (what the demo uses)
@@ -210,6 +211,9 @@ Hardware assumption: one 8 GB GPU. Models are served by Ollama.
 
 ## Conventions
 
+- **No unnecessary text in the UI.** If the user can go about their task without a piece of text,
+  remove it: no taglines, captions, helper sentences or endpoint names. Labels are short; state is
+  shown by colour or an icon before words.
 - **English only** in code, prompts, logs, UI and docs.
 - **Team code wins** on merges, except for changes the user explicitly asked for:
   Merkle anchoring, annotations, the chain UI, English, the local Graphiti and
@@ -255,6 +259,19 @@ Hardware assumption: one 8 GB GPU. Models are served by Ollama.
   in `mirofish_audit/annotator.py`.
 - **Generated time plans can mean 168 rounds.** Runs are capped at `SIMULATION_MAX_ROUNDS`
   (default 25) in `SimulationRunner.start_simulation`; Step 2's slider goes to 25.
+- **Rounds are hours; a capped run slept through most of them.** The runner skips hours
+  when no agent is active and always lets one awake agent act. Don't reintroduce empty rounds.
+- **Seed posts were logged twice.** After seeding, move `last_rowid` past the seed rows, or the
+  first active round logs them again (the audit never had duplicates).
+- **Agents repeat themselves and like their own posts unless stopped.** `Runtime.policy_reason`
+  refuses repeats and self-engagement; refusals are on chain as failed outcomes. Every turn
+  gets a state card (`Runtime.state_card`) with the agent's record and what changed. Scheduled
+  events come from the config generator (`scheduled_events`, `after_fraction`).
+- **Agents converge unless anchored.** Each agent config carries `stance_score`, `wants`,
+  `red_lines`, `would_change_if`; the state card repeats them every turn and flags drift.
+  Keep the "positions must differ" instruction in the config generator.
+- **The report endpoint used to wait for a terminal run status**, which never comes while the
+  process is kept alive for interviews. It now needs only every world's last round.
 - **Research prompts carry today's date.** Without it, models plan timelines in their
   training year.
 

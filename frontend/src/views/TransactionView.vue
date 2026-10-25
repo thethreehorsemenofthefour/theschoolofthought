@@ -3,7 +3,6 @@
     <header class="topbar">
       <router-link to="/" class="brand"><BrandMark /> <span>/ TRANSACTION</span></router-link>
       <div class="links">
-        <router-link v-if="sim" class="btn" :to="{ name: 'Chain', params: { simulationId: sim } }">Chain dashboard</router-link>
         <router-link v-if="sim && !sim.startsWith('test-') && !sim.startsWith('demo-')" class="btn"
                      :to="{ name: 'SimulationRun', params: { simulationId: sim } }"><PhArrowLeft :size="14" weight="bold" />Back to run</router-link>
       </div>

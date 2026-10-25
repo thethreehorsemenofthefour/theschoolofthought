@@ -83,6 +83,14 @@ DAILY_ROUTINE_CONFIG = {
 }
 
 
+def _score(value) -> float:
+    """A stance score clamped to [-1, 1]; anything unusable is 0."""
+    try:
+        return max(-1.0, min(1.0, float(value)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 @dataclass
 class AgentActivityConfig:
     """Activity config for a single agent"""
@@ -107,6 +115,12 @@ class AgentActivityConfig:
     
     # Sentiment bias (-1.0 to 1.0, negative to positive)
     sentiment_bias: float = 0.0
+
+    # The agent's own position on the decision: shown to it before every turn, so it holds its line
+    stance_score: float = 0.0      # -1 against the proposal in the requirement, 1 for it
+    wants: str = ""                # what it wants from the decision
+    red_lines: str = ""            # what it will not accept
+    would_change_if: str = ""      # the one development or evidence that would move it
     
     # Stance (attitude toward the specific topic)
     stance: str = "neutral"  # supportive, opposing, neutral, observer
@@ -768,6 +782,11 @@ Generate the event config JSON:
 - Extract trending topic keywords
 - Describe the direction in which public opinion develops
 - Design the initial post content; **every post must specify a poster_type (poster type)**
+- Design 3 to 6 scheduled events: developments that land part-way through the run and change incentives or
+  constraints for several actors (a funding decision, a cost overrun or delay, a licensing or regulatory ruling,
+  a rival bid or competing offer, organised opposition, a market or price move). Each is a concrete announcement
+  with a number or date where plausible, posted by the actor who would announce it, with after_fraction between
+  0.15 and 0.9 (its position in the run). They must not all point the same way.
 
 **Important**: poster_type must be chosen from the "Available Entity Types" above, so that each initial post can be assigned to a suitable agent to publish it.
 For example: official statements should be posted by the Official/University type, news by MediaOutlet, and student opinions by Student.
@@ -778,6 +797,10 @@ Return JSON format (no markdown):
     "narrative_direction": "<description of how public opinion develops>",
     "initial_posts": [
         {{"content": "post content", "poster_type": "entity type (must be chosen from the available types)"}},
+        ...
+    ],
+    "scheduled_events": [
+        {{"after_fraction": 0.3, "content": "the announcement", "poster_type": "entity type (from the available types)"}},
         ...
     ],
     "reasoning": "<brief explanation>"
@@ -801,7 +824,7 @@ Return JSON format (no markdown):
         """Parse the event config result"""
         return EventConfig(
             initial_posts=result.get("initial_posts", []),
-            scheduled_events=[],
+            scheduled_events=[e for e in result.get("scheduled_events") or [] if isinstance(e, dict) and e.get("content")],
             hot_topics=result.get("hot_topics", []),
             narrative_direction=result.get("narrative_direction", "")
         )
@@ -811,14 +834,21 @@ Return JSON format (no markdown):
         event_config: EventConfig,
         agent_configs: List[AgentActivityConfig]
     ) -> EventConfig:
-        """
-        Assign suitable poster agents to the initial posts
-        
-        Match the most suitable agent_id based on each post's poster_type
-        """
-        if not event_config.initial_posts:
-            return event_config
-        
+        """Give every initial post and scheduled event a poster agent that matches its poster_type."""
+        event_config.initial_posts = self._assign_posters(event_config.initial_posts, agent_configs, "Initial post")
+        event_config.scheduled_events = self._assign_posters(event_config.scheduled_events, agent_configs, "Scheduled event")
+        return event_config
+
+    def _assign_posters(
+        self,
+        posts: List[Dict[str, Any]],
+        agent_configs: List[AgentActivityConfig],
+        label: str
+    ) -> List[Dict[str, Any]]:
+        """Match each post's poster_type to an agent_id; the post's other fields are kept."""
+        if not posts:
+            return posts
+
         # Build an agent index by entity type
         agents_by_type: Dict[str, List[AgentActivityConfig]] = {}
         for agent in agent_configs:
@@ -843,7 +873,7 @@ Return JSON format (no markdown):
         used_indices: Dict[str, int] = {}
         
         updated_posts = []
-        for post in event_config.initial_posts:
+        for post in posts:
             poster_type = post.get("poster_type", "").lower()
             content = post.get("content", "")
             
@@ -881,15 +911,15 @@ Return JSON format (no markdown):
                     matched_agent_id = 0
             
             updated_posts.append({
+                **post,
                 "content": content,
                 "poster_type": post.get("poster_type", "Unknown"),
                 "poster_agent_id": matched_agent_id
             })
-            
-            logger.info(f"Initial post assignment: poster_type='{poster_type}' -> agent_id={matched_agent_id}")
-        
-        event_config.initial_posts = updated_posts
-        return event_config
+
+            logger.info(f"{label} assignment: poster_type='{poster_type}' -> agent_id={matched_agent_id}")
+
+        return updated_posts
     
     def _generate_agent_configs_batch(
         self,
@@ -927,6 +957,12 @@ Generate an activity config for each entity. Notes:
 - **Media** (MediaOutlet): medium activity (0.4-0.6), active all day (8-23), fast response (5-30 minutes), high influence (2.0-2.5)
 - **Individuals** (Student/Person/Alumni): high activity (0.6-0.9), mainly active in the evening (18-23), fast response (1-15 minutes), low influence (0.8-1.2)
 - **Public figures/experts**: medium activity (0.4-0.6), medium-high influence (1.5-2.0)
+- **Positions must differ**: each entity's stance_score comes from its own interests in the simulation
+  requirement, not from the consensus. Developers and challengers want the decision to go their way,
+  incumbents defend what they have, regulators press conditions, critics and communities oppose or
+  demand guarantees, customers weigh cost and risk. Across the list some entities must be clearly for
+  (0.5 or more) and some clearly against (-0.5 or less). wants, red_lines and would_change_if are one
+  specific sentence each, in this entity's own terms.
 
 Return JSON format (no markdown):
 {{
@@ -941,6 +977,10 @@ Return JSON format (no markdown):
             "response_delay_max": <maximum response delay in minutes>,
             "sentiment_bias": <-1.0 to 1.0>,
             "stance": "<supportive/opposing/neutral/observer>",
+            "stance_score": <-1.0 to 1.0, this entity's own position on the decision>,
+            "wants": "<what it wants from this decision>",
+            "red_lines": "<what it will not accept>",
+            "would_change_if": "<the one development or evidence that would move it>",
             "influence_weight": <influence weight>
         }},
         ...
@@ -980,6 +1020,10 @@ Return JSON format (no markdown):
                 response_delay_max=cfg.get("response_delay_max", 60),
                 sentiment_bias=cfg.get("sentiment_bias", 0.0),
                 stance=cfg.get("stance", "neutral"),
+                stance_score=_score(cfg.get("stance_score")),
+                wants=str(cfg.get("wants") or "")[:300],
+                red_lines=str(cfg.get("red_lines") or "")[:300],
+                would_change_if=str(cfg.get("would_change_if") or "")[:300],
                 influence_weight=cfg.get("influence_weight", 1.0)
             )
             configs.append(config)

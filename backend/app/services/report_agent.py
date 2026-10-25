@@ -1865,7 +1865,15 @@ class ReportAgent:
                 brief = ProjectManager.get_extracted_text(state.project_id) or ""
         except Exception as exc:
             logger.warning(f"Could not read the brief for the decision model: {exc}")
-        return decision_report.build(self.simulation_requirement, view, brief, llm=self.llm, log=logger.info)
+        agent_configs = []
+        try:
+            path = os.path.join(Config.OASIS_SIMULATION_DATA_DIR, self.simulation_id, "simulation_config.json")
+            with open(path, encoding="utf-8") as f:
+                agent_configs = json.load(f).get("agent_configs", [])
+        except Exception as exc:  # the report still works without the agents' positions
+            logger.info(f"No agent positions for the report: {exc}")
+        return decision_report.build(self.simulation_requirement, view, brief, llm=self.llm, log=logger.info,
+                                     agent_configs=agent_configs)
 
     def _generate_decision_report(self, report: "Report", analysis, start_time, progress_callback=None) -> "Report":
         """Write the decision analysis through the same files and logs as the free-form report."""

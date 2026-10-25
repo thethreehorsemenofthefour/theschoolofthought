@@ -1083,6 +1083,12 @@ def get_active_agents_for_round(
         candidates, 
         min(target_count, len(candidates))
     ) if candidates else []
+    if not selected_ids:
+        # Someone is awake at this hour: a round should not pass without a decision
+        awake = [cfg.get("agent_id", 0) for cfg in agent_configs
+                 if current_hour in normalize_active_hours(cfg.get("active_hours"))]
+        if awake:
+            selected_ids = [random.choice(awake)]
     
     active_agents = []
     for agent_id in selected_ids:
@@ -1093,6 +1099,58 @@ def get_active_agents_for_round(
             pass
     
     return active_agents
+
+
+def events_due(events, round_no: int, total_rounds: int) -> list:
+    """Scheduled events that fall in this round: an explicit "round", else "after_fraction" of the run."""
+    due = []
+    for event in events or []:
+        if not isinstance(event, dict) or not event.get("content"):
+            continue
+        try:
+            at = int(event["round"]) if event.get("round") is not None else round(float(event.get("after_fraction", 0.5)) * total_rounds)
+        except (TypeError, ValueError):
+            continue
+        if max(1, min(int(at), total_rounds)) == round_no:
+            due.append(event)
+    return due
+
+
+async def post_events(env, events, log_info) -> list:
+    """Post scheduled events as their assigned agents; returns the poster ids."""
+    actions, posters = {}, []
+    for event in events:
+        agent_id = event.get("poster_agent_id", 0)
+        try:
+            agent = env.agent_graph.get_agent(agent_id)
+        except Exception:
+            continue
+        action = ManualAction(action_type=ActionType.CREATE_POST, action_args={"content": event["content"]})
+        if agent in actions:
+            actions[agent] = actions[agent] if isinstance(actions[agent], list) else [actions[agent]]
+            actions[agent].append(action)
+        else:
+            actions[agent] = action
+        posters.append(agent_id)
+    if actions:
+        await env.step(actions)
+        log_info(f"Posted {len(events)} scheduled event(s)")
+    return posters
+
+
+def log_round_actions(action_logger, db_path: str, last_rowid: int, agent_names: Dict[int, str], round_no: int):
+    """Log every action the database recorded since last time under this round; returns (count, last_rowid)."""
+    actual, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
+    for data in actual:
+        if action_logger:
+            action_logger.log_action(round_num=round_no, agent_id=data['agent_id'], agent_name=data['agent_name'],
+                                     action_type=data['action_type'], action_args=data['action_args'])
+    return len(actual), last_rowid
+
+
+def anyone_active(config: Dict[str, Any], hour: int) -> bool:
+    """True when at least one agent's active hours include this hour."""
+    return any(hour in normalize_active_hours(cfg.get("active_hours")) for cfg in config.get("agent_configs", []))
 
 
 class PlatformSimulation:
@@ -1181,6 +1239,7 @@ async def run_twitter_simulation(
     # Run the initial events
     event_config = config.get("event_config", {})
     initial_posts = event_config.get("initial_posts", [])
+    scheduled_events = event_config.get("scheduled_events", [])
     
     # Log the start of round 0 (initial events phase)
     if action_logger:
@@ -1222,6 +1281,8 @@ async def run_twitter_simulation(
         if initial_actions:
             await result.env.step(initial_actions)
             log_info(f"Published {len(initial_actions)} initial posts")
+            # Logged above already: move past the seed rows so the first active round does not log them again
+            _, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
     
     # Log the end of round 0
     if audit:
@@ -1247,6 +1308,7 @@ async def run_twitter_simulation(
     
     start_time = datetime.now()
     
+    skipped_minutes = 0  # clock time skipped over hours when no agent is active
     for round_num in range(total_rounds):
         # Check for a shutdown signal
         if _shutdown_event and _shutdown_event.is_set():
@@ -1254,7 +1316,13 @@ async def run_twitter_simulation(
                 main_logger.info(f"Shutdown signal received, stopping simulation at round {round_num + 1}")
             break
         
-        simulated_minutes = start_hour * 60 + round_num * minutes_per_round
+        simulated_minutes = start_hour * 60 + round_num * minutes_per_round + skipped_minutes
+        # A capped run should not spend its rounds asleep: jump to the next hour someone is active
+        for _ in range(24):
+            if anyone_active(config, (simulated_minutes // 60) % 24):
+                break
+            simulated_minutes += 60
+            skipped_minutes += 60
         simulated_hour = (simulated_minutes // 60) % 24
         simulated_day = simulated_minutes // (60 * 24) + 1
         
@@ -1269,40 +1337,30 @@ async def run_twitter_simulation(
         if audit:
             audit.begin_round("twitter", round_num + 1)
 
+        # Scheduled events: developments that change the picture part-way through the run
+        posters = await post_events(result.env, events_due(scheduled_events, round_num + 1, total_rounds), log_info)
+
         if not active_agents:
+            count, last_rowid = log_round_actions(action_logger, db_path, last_rowid, agent_names, round_num + 1)
+            total_actions += count
             if audit:
-                await audit.end_round("twitter", round_num + 1, [])
-            # Still log the round end when no agents are active (actions_count=0)
+                await audit.end_round("twitter", round_num + 1, posters)
             if action_logger:
-                action_logger.log_round_end(round_num + 1, 0)
+                action_logger.log_round_end(round_num + 1, count)
             continue
-        
+
         actions = {agent: LLMAction() for _, agent in active_agents}
         await result.env.step(actions)
-        
-        # Read the actions actually executed from the database and log them
-        actual_actions, last_rowid = fetch_new_actions_from_db(
-            db_path, last_rowid, agent_names
-        )
-        
-        round_action_count = 0
-        for action_data in actual_actions:
-            if action_logger:
-                action_logger.log_action(
-                    round_num=round_num + 1,
-                    agent_id=action_data['agent_id'],
-                    agent_name=action_data['agent_name'],
-                    action_type=action_data['action_type'],
-                    action_args=action_data['action_args']
-                )
-                total_actions += 1
-                round_action_count += 1
-        
+
+        # Log the actions the database recorded for this round (agents' and scheduled events')
+        round_action_count, last_rowid = log_round_actions(action_logger, db_path, last_rowid, agent_names, round_num + 1)
+        total_actions += round_action_count
+
         if action_logger:
             action_logger.log_round_end(round_num + 1, round_action_count)
-        
+
         if audit:
-            await audit.end_round("twitter", round_num + 1, [agent_id for agent_id, _ in active_agents])
+            await audit.end_round("twitter", round_num + 1, [agent_id for agent_id, _ in active_agents] + posters)
 
         if (round_num + 1) % 20 == 0:
             progress = (round_num + 1) / total_rounds * 100
@@ -1397,6 +1455,7 @@ async def run_reddit_simulation(
     # Run the initial events
     event_config = config.get("event_config", {})
     initial_posts = event_config.get("initial_posts", [])
+    scheduled_events = event_config.get("scheduled_events", [])
     
     # Log the start of round 0 (initial events phase)
     if action_logger:
@@ -1440,6 +1499,8 @@ async def run_reddit_simulation(
         if initial_actions:
             await result.env.step(initial_actions)
             log_info(f"Published {len(initial_actions)} initial posts")
+            # Logged above already: move past the seed rows so the first active round does not log them again
+            _, last_rowid = fetch_new_actions_from_db(db_path, last_rowid, agent_names)
     
     # Log the end of round 0
     if audit:
@@ -1465,6 +1526,7 @@ async def run_reddit_simulation(
     
     start_time = datetime.now()
     
+    skipped_minutes = 0  # clock time skipped over hours when no agent is active
     for round_num in range(total_rounds):
         # Check for a shutdown signal
         if _shutdown_event and _shutdown_event.is_set():
@@ -1472,7 +1534,13 @@ async def run_reddit_simulation(
                 main_logger.info(f"Shutdown signal received, stopping simulation at round {round_num + 1}")
             break
         
-        simulated_minutes = start_hour * 60 + round_num * minutes_per_round
+        simulated_minutes = start_hour * 60 + round_num * minutes_per_round + skipped_minutes
+        # A capped run should not spend its rounds asleep: jump to the next hour someone is active
+        for _ in range(24):
+            if anyone_active(config, (simulated_minutes // 60) % 24):
+                break
+            simulated_minutes += 60
+            skipped_minutes += 60
         simulated_hour = (simulated_minutes // 60) % 24
         simulated_day = simulated_minutes // (60 * 24) + 1
         
@@ -1487,40 +1555,30 @@ async def run_reddit_simulation(
         if audit:
             audit.begin_round("reddit", round_num + 1)
 
+        # Scheduled events: developments that change the picture part-way through the run
+        posters = await post_events(result.env, events_due(scheduled_events, round_num + 1, total_rounds), log_info)
+
         if not active_agents:
+            count, last_rowid = log_round_actions(action_logger, db_path, last_rowid, agent_names, round_num + 1)
+            total_actions += count
             if audit:
-                await audit.end_round("reddit", round_num + 1, [])
-            # Still log the round end when no agents are active (actions_count=0)
+                await audit.end_round("reddit", round_num + 1, posters)
             if action_logger:
-                action_logger.log_round_end(round_num + 1, 0)
+                action_logger.log_round_end(round_num + 1, count)
             continue
-        
+
         actions = {agent: LLMAction() for _, agent in active_agents}
         await result.env.step(actions)
-        
-        # Read the actions actually executed from the database and log them
-        actual_actions, last_rowid = fetch_new_actions_from_db(
-            db_path, last_rowid, agent_names
-        )
-        
-        round_action_count = 0
-        for action_data in actual_actions:
-            if action_logger:
-                action_logger.log_action(
-                    round_num=round_num + 1,
-                    agent_id=action_data['agent_id'],
-                    agent_name=action_data['agent_name'],
-                    action_type=action_data['action_type'],
-                    action_args=action_data['action_args']
-                )
-                total_actions += 1
-                round_action_count += 1
-        
+
+        # Log the actions the database recorded for this round (agents' and scheduled events')
+        round_action_count, last_rowid = log_round_actions(action_logger, db_path, last_rowid, agent_names, round_num + 1)
+        total_actions += round_action_count
+
         if action_logger:
             action_logger.log_round_end(round_num + 1, round_action_count)
-        
+
         if audit:
-            await audit.end_round("reddit", round_num + 1, [agent_id for agent_id, _ in active_agents])
+            await audit.end_round("reddit", round_num + 1, [agent_id for agent_id, _ in active_agents] + posters)
 
         if (round_num + 1) % 20 == 0:
             progress = (round_num + 1) / total_rounds * 100

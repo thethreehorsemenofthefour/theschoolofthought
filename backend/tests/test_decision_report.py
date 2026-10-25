@@ -134,7 +134,8 @@ def test_evidence_is_labelled_verbatim_and_checks_personas():
 def test_non_market_making_decisions_get_no_financial_model():
     analysis = dr.build("Should the city ban cars downtown?", view(), "A city council brief about traffic.")
     assert not analysis.model
-    assert [t for t, _ in analysis.sections()] == ["Verdict", "What the simulation shows", "Limits of this analysis"]
+    assert [t for t, _ in analysis.sections()] == ["Verdict", "How the decision moved", "Who held and who moved",
+                                                   "Arguments that carried", "What would change the outcome", "Limits"]
 
 
 # ---------- clean-up for free-form sections ----------
