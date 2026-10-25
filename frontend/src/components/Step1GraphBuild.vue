@@ -116,7 +116,18 @@
         </div>
 
         <div class="card-content">
-          
+          <!-- What the graph engine is reading right now, and what the last chunk yielded -->
+          <div v-if="currentPhase === 1 && (liveChunk || buildProgress?.message)" class="live" aria-live="polite">
+            <p class="live-line">
+              <span class="live-dot" aria-hidden="true"></span>
+              <template v-if="liveChunk?.index">Chunk {{ liveChunk.index }}/{{ liveChunk.total }}<span v-if="liveChunk.preview" class="live-text">{{ liveChunk.preview }}</span></template>
+              <span v-else class="live-text">{{ buildProgress?.message }}</span>
+            </p>
+            <p v-if="liveChunk?.entities?.length" class="live-found">
+              <span v-for="e in liveChunk.entities" :key="e" class="live-entity">{{ e }}</span>
+            </p>
+          </div>
+
           <!-- Stats Cards -->
           <div class="stats-grid">
             <div class="stat-card">
@@ -182,6 +193,8 @@ const props = defineProps({
   graphData: Object,
   systemLogs: { type: Array, default: () => [] }
 })
+
+const liveChunk = computed(() => props.buildProgress?.current || null)
 
 defineEmits(['next-step'])
 
@@ -675,4 +688,13 @@ const formatDate = (dateStr) => {
   color: #CCC;
   word-break: break-all;
 }
+
+.live { margin-bottom: 14px; padding: 10px 12px; border-radius: 8px; background: #F7F7F5; border: 1px solid #ECECEC; display: grid; gap: 8px; }
+.live-line { display: flex; align-items: baseline; gap: 8px; margin: 0; font: 500 12px 'JetBrains Mono', monospace; color: #161616; min-width: 0; }
+.live-dot { width: 7px; height: 7px; border-radius: 50%; background: #D4531F; flex: none; align-self: center; animation: live-pulse 1.4s ease-in-out infinite; }
+.live-text { font: 400 12.5px 'Space Grotesk', sans-serif; color: #6B6B6B; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; margin-left: 4px; }
+.live-found { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.live-entity { font: 500 11px 'JetBrains Mono', monospace; color: #3D3D3D; background: #FFF; border: 1px solid #E2E2E2; border-radius: 6px; padding: 2px 7px; }
+@keyframes live-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
 </style>
