@@ -22,6 +22,7 @@ from ..config import Config
 from ..utils.llm_client import LLMClient
 from ..utils.logger import get_logger
 from ..utils.locale import get_language_instruction, t
+from . import decision_report
 from .zep_tools import (
     ZepToolsService, 
     SearchResult, 
@@ -646,11 +647,11 @@ Your task is to:
    - Do not use your own knowledge to write the report content
    - Call tools at least 3 times (at most 5) per section to observe the simulated world, which represents the future
 
-2. [You must quote the Agents' original words and actions]
-   - Agents' statements and behavior are predictions of future human behavior
-   - Present these predictions in the report using quote format, for example:
-     > "A certain group would say: original text..."
-   - These quotes are the core evidence of the simulation's predictions
+2. [Quote simulated agents only as simulated agents]
+   - Quote only text that appears in tool results, word for word; quotes not found in the simulation record are removed
+   - After each quote, name the simulated agent, for example: Simulated agent **HumidiFi** (Info Plaza)
+   - Agents are named after real organisations but are simulated; never present a quote as a statement by the real organisation
+   - The two simulated worlds are called Info Plaza and Topic Community; never call them Twitter or Reddit
 
 3. [Language consistency - quoted content must be translated into the report language]
    - Content returned by tools may contain wording in a language different from the report language
@@ -663,6 +664,7 @@ Your task is to:
    - Report content must reflect the simulation results in the simulated world, which represent the future
    - Do not add information that does not exist in the simulation
    - If information on some aspect is insufficient, say so honestly
+   - Agents agreeing with a decision is not evidence that the decision is profitable or correct; never recommend an option on that basis
 
 5. [Do not fabricate data]
    - ❌ Do not fabricate usernames, quotes, statistics or interaction data
@@ -914,6 +916,9 @@ class ReportAgent:
         
         # Tool definitions
         self.tools = self._define_tools()
+        # Everything retrieved while writing; quotes in the report must come from here
+        self._evidence_corpus: List[str] = []
+        self._audit_view: Optional[Dict[str, Any]] = None
         
         # Logger (initialized in generate_report)
         self.report_logger: Optional[ReportLogger] = None
@@ -1476,6 +1481,7 @@ class ReportAgent:
                     call.get("parameters", {}),
                     report_context=report_context
                 )
+                self._evidence_corpus.append(result)
 
                 if self.report_logger:
                     self.report_logger.log_tool_result(
@@ -1639,6 +1645,10 @@ class ReportAgent:
             )
             ReportManager.save_report(report)
             
+            analysis = self._decision_analysis()
+            if analysis is not None:
+                return self._generate_decision_report(report, analysis, start_time, progress_callback)
+
             # Stage 1: plan the outline
             report.status = ReportStatus.PLANNING
             ReportManager.update_progress(
@@ -1710,6 +1720,11 @@ class ReportAgent:
                     section_index=section_num
                 )
                 
+                # Drop leaked tool calls and quotes that are not in the simulation record
+                section_content, removed = decision_report.sanitize_section(
+                    section_content, self._evidence_corpus + self._audit_texts())
+                if removed:
+                    logger.warning(f"Section {section.title}: removed {removed} quotes not found in the simulation record")
                 section.content = section_content
                 generated_sections.append(f"## {section.title}\n\n{section_content}")
 
@@ -1807,6 +1822,107 @@ class ReportAgent:
             
             return report
     
+    # ── Decision analysis ────────────────────────────────────────
+
+    def _load_audit_view(self) -> Optional[Dict[str, Any]]:
+        """Newest audit run of this simulation that has a decision question and agent decisions."""
+        if self._audit_view is not None:
+            return self._audit_view or None
+        self._audit_view = {}
+        try:
+            from mirofish_audit import dashboard
+            store = dashboard.open_store(Config.OASIS_SIMULATION_DATA_DIR, self.simulation_id)
+            for run in store.runs():
+                view = dashboard.decisions_view(store, run["run_id"])
+                if view.get("question") and any(d.get("summary_source") == "model" for d in view.get("decisions", [])):
+                    view["run_id"] = run["run_id"]
+                    self._audit_view = view
+                    break
+        except Exception as exc:  # no audit trail: the free-form report still works
+            logger.info(f"No audit trail for the report: {exc}")
+        return self._audit_view or None
+
+    def _audit_texts(self) -> List[str]:
+        view = self._load_audit_view() or {}
+        return [d.get("content") or "" for d in view.get("decisions", []) if d.get("content")]
+
+    def _decision_analysis(self):
+        """The decision analysis replaces the free-form report when the run has an audit question.
+
+        REPORT_MODE=narrative keeps the original free-form report.
+        """
+        if os.environ.get("REPORT_MODE", "auto").lower() == "narrative":
+            return None
+        view = self._load_audit_view()
+        if not view:
+            return None
+        brief = ""
+        try:
+            from .simulation_manager import SimulationManager
+            from ..models.project import ProjectManager
+            state = SimulationManager().get_simulation(self.simulation_id)
+            if state and state.project_id:
+                brief = ProjectManager.get_extracted_text(state.project_id) or ""
+        except Exception as exc:
+            logger.warning(f"Could not read the brief for the decision model: {exc}")
+        return decision_report.build(self.simulation_requirement, view, brief, llm=self.llm, log=logger.info)
+
+    def _generate_decision_report(self, report: "Report", analysis, start_time, progress_callback=None) -> "Report":
+        """Write the decision analysis through the same files and logs as the free-form report."""
+        report_id = report.report_id
+        sections = analysis.sections()
+        outline = ReportOutline(title=analysis.title(), summary=analysis.summary(),
+                                sections=[ReportSection(title=title) for title, _ in sections])
+        report.status = ReportStatus.PLANNING
+        self.report_logger.log_planning_start()
+        view = self._audit_view or {}
+        self.report_logger.log_tool_call(section_title="Inputs", section_index=0, tool_name="audit_trail",
+                                         parameters={"run_id": view.get("run_id"), "question": view.get("question")},
+                                         iteration=1)
+        self.report_logger.log_tool_result(
+            section_title="Inputs", section_index=0, tool_name="audit_trail", iteration=1,
+            result=json.dumps({"decisions": analysis.ev["n_decisions"], "agents": analysis.ev["n_agents"],
+                               "rounds": len(analysis.ev["rounds"]), "stance_tally": analysis.ev["tally"]}))
+        if analysis.model:
+            self.report_logger.log_tool_call(
+                section_title="Inputs", section_index=0, tool_name="decision_model", iteration=2,
+                parameters={i.key: {"value": i.value, "source": i.source} for i in analysis.inputs})
+        report.outline = outline
+        self.report_logger.log_planning_complete(outline.to_dict())
+        ReportManager.save_outline(report_id, outline)
+        ReportManager.update_progress(report_id, "planning", 15,
+                                      t('progress.outlineDone', count=len(outline.sections)), completed_sections=[])
+        ReportManager.save_report(report)
+
+        report.status = ReportStatus.GENERATING
+        done = []
+        for index, (section, (_, body)) in enumerate(zip(outline.sections, sections), start=1):
+            self.report_logger.log_section_start(section.title, index)
+            section.content = body
+            ReportManager.save_section(report_id, index, section)
+            done.append(section.title)
+            self.report_logger.log_section_full_complete(section_title=section.title, section_index=index,
+                                                         full_content=f"## {section.title}\n\n{body}".strip())
+            progress = 20 + int(index / len(sections) * 70)
+            ReportManager.update_progress(report_id, "generating", progress,
+                                          t('progress.sectionDone', title=section.title), completed_sections=done)
+            if progress_callback:
+                progress_callback("generating", progress, t('progress.sectionDone', title=section.title))
+
+        report.markdown_content = ReportManager.assemble_full_report(report_id, outline)
+        report.status = ReportStatus.COMPLETED
+        report.completed_at = datetime.now().isoformat()
+        self.report_logger.log_report_complete(total_sections=len(sections),
+                                               total_time_seconds=(datetime.now() - start_time).total_seconds())
+        ReportManager.save_report(report)
+        ReportManager.update_progress(report_id, "completed", 100, t('progress.reportComplete'), completed_sections=done)
+        if progress_callback:
+            progress_callback("completed", 100, t('progress.reportComplete'))
+        if self.console_logger:
+            self.console_logger.close()
+            self.console_logger = None
+        return report
+
     def chat(
         self, 
         message: str,
@@ -2545,25 +2661,10 @@ class ReportManager:
     
     @classmethod
     def get_report_by_simulation(cls, simulation_id: str) -> Optional[Report]:
-        """Get a report by simulation ID"""
-        cls._ensure_reports_dir()
-        
-        for item in os.listdir(cls.REPORTS_DIR):
-            item_path = os.path.join(cls.REPORTS_DIR, item)
-            # New format: folder
-            if os.path.isdir(item_path):
-                report = cls.get_report(item)
-                if report and report.simulation_id == simulation_id:
-                    return report
-            # Legacy format: JSON file
-            elif item.endswith('.json'):
-                report_id = item[:-5]
-                report = cls.get_report(report_id)
-                if report and report.simulation_id == simulation_id:
-                    return report
-        
-        return None
-    
+        """The newest report for a simulation (by created_at), not whichever folder lists first."""
+        reports = cls.list_reports(simulation_id=simulation_id, limit=1)
+        return reports[0] if reports else None
+
     @classmethod
     def list_reports(cls, simulation_id: Optional[str] = None, limit: int = 50) -> List[Report]:
         """List reports"""

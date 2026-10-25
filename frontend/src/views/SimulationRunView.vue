@@ -21,7 +21,6 @@
       </div>
 
       <div class="header-right">
-        <ChainLink :simulation-id="currentSimulationId" />
         <LanguageSwitcher />
         <div class="step-divider"></div>
         <div class="workflow-step">
@@ -37,7 +36,7 @@
     </header>
 
     <!-- Live Solana audit chain: one block per round -->
-    <ChainStrip v-if="currentSimulationId" :simulation-id="currentSimulationId" />
+    <RunBar v-if="currentSimulationId" :simulation-id="currentSimulationId" />
 
     <!-- Main Content Area -->
     <main class="content-area">
@@ -81,8 +80,7 @@ import Step3Simulation from '../components/Step3Simulation.vue'
 import { getProject, getGraphData } from '../api/graph'
 import { getSimulation, getSimulationConfig, stopSimulation, closeSimulationEnv, getEnvStatus } from '../api/simulation'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
-import ChainLink from '../components/chain/ChainLink.vue'
-import ChainStrip from '../components/chain/ChainStrip.vue'
+import RunBar from '../components/chain/RunBar.vue'
 import { useI18n } from 'vue-i18n'
 
 const { t } = useI18n()

@@ -51,7 +51,7 @@
         <!-- Node / edge detail panel -->
         <div v-if="selectedItem" class="detail-panel">
           <div class="detail-panel-header">
-            <span class="detail-title">{{ selectedItem.type === 'node' ? $t('graph.nodeDetails') : $t('graph.relationship') }}</span>
+            <span class="detail-title">{{ selectedItem.type === 'node' ? $t('graph.nodeDetails') : selectedItem.type === 'influence' ? 'Influence in the simulation' : $t('graph.relationship') }}</span>
             <span v-if="selectedItem.type === 'node'" class="detail-type-badge" :style="{ background: selectedItem.color, color: '#fff' }">
               {{ selectedItem.entityType }}
             </span>
@@ -60,26 +60,6 @@
           
           <!-- Node details -->
           <div v-if="selectedItem.type === 'node'" class="detail-content">
-            <!-- This entity's decisions in the simulation, anchored on Solana -->
-            <div v-if="simulationId && trail.hasTrail.value" class="chain-section" :class="{ empty: !nodeDecisions.length }">
-              <div class="chain-head">
-                <span class="chain-title">⛓ On Solana</span>
-                <span v-if="nodeDecisions.length" class="chain-count">{{ nodeDecisions.length }} decisions</span>
-              </div>
-              <template v-if="nodeDecisions.length">
-                <div class="chain-stance">
-                  <span class="chain-k">avg stance</span>
-                  <StanceMeter :value="nodeAvgStance" />
-                </div>
-                <DecisionChain direction="horizontal" compact :decisions="nodeDecisions" :platform="nodeDecisions[0]?.platform"
-                               @select="id => openAudit(simulationId, { type: 'record', id })" />
-                <button class="chain-open" type="button" @click="openAudit(simulationId, { type: 'chain', agent: nodeDecisions[0].agent_id })">
-                  Open on the full chain →
-                </button>
-              </template>
-              <span v-else class="chain-none">Not a simulated agent: no decisions recorded for this entity.</span>
-            </div>
-
             <div class="detail-row">
               <span class="detail-label">Name:</span>
               <span class="detail-value">{{ selectedItem.data.name }}</span>
@@ -121,6 +101,31 @@
             </div>
           </div>
           
+          <!-- Influence between two agents (from the audit trail) -->
+          <div v-else-if="selectedItem.type === 'influence'" class="detail-content">
+            <div class="inf-pair">
+              <button type="button" @click="focusAgentId(selectedItem.data.from)">{{ trail.agentName(selectedItem.data.from) }}</button>
+              <span class="inf-arrow">→</span>
+              <button type="button" @click="focusAgentId(selectedItem.data.to)">{{ trail.agentName(selectedItem.data.to) }}</button>
+            </div>
+            <p class="inf-sum">{{ selectedItem.data.count }} reaction{{ selectedItem.data.count === 1 ? '' : 's' }}</p>
+            <div class="inf-actions">
+              <span v-for="(n, a) in selectedItem.data.actions" :key="a" class="inf-chip">{{ n }} × {{ actionWord(a) }}</span>
+            </div>
+            <div class="inf-dep">
+              <div class="section-title">How much {{ trail.agentName(selectedItem.data.to) }} depended on it</div>
+              <div class="dep-bar"><i :style="{ width: `${dependence(selectedItem.data)}%` }"></i></div>
+              <span class="dep-text">{{ dependence(selectedItem.data) }}% of its decisions reacted to {{ trail.agentName(selectedItem.data.from) }}
+                ({{ selectedItem.data.count }} of {{ decisionsOf(selectedItem.data.to) }})</span>
+            </div>
+            <div class="section-title">The reactions</div>
+            <button v-for="id in selectedItem.data.decisions" :key="id" type="button" class="inf-row"
+                    @click="setFocus(simulationId, { eventId: id })">
+              <span class="inf-act">R{{ decisionById(id)?.round }} {{ actionWord(decisionById(id)?.action) }}</span>
+              <span class="inf-text">{{ decisionById(id)?.decision_summary }}</span>
+            </button>
+          </div>
+
           <!-- Edge details -->
           <div v-else class="detail-content">
             <!-- Self-loop group details -->
@@ -252,15 +257,29 @@
       </label>
       <span class="toggle-label">Show Edge Labels</span>
     </div>
+
+    <!-- Which links to show: darker means stronger, weak links fade out -->
+    <div v-if="graphData" class="strength-control">
+      <div class="sc-row">
+        <span class="sc-k">Links</span>
+        <div class="sc-seg" role="group" aria-label="Which links to show">
+          <button v-for="l in LINK_LEVELS" :key="l.id" type="button" :class="{ on: linkLevel === l.id }" :title="l.hint"
+                  @click="linkLevel = l.id">{{ l.label }}</button>
+        </div>
+      </div>
+      <span class="sc-legend">
+        <span v-if="influenceCount"><i class="l-inf"></i>influence · darker is stronger</span>
+        <span><i class="l-know"></i>fact</span>
+      </span>
+      <span class="sc-count">{{ shownText }}</span>
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
 import * as d3 from 'd3'
-import { openAudit, useAuditTrail } from '../composables/auditTrail'
-import StanceMeter from './chain/StanceMeter.vue'
-import DecisionChain from './chain/DecisionChain.vue'
+import { focusOf, setFocus, useAuditTrail } from '../composables/auditTrail'
 
 const props = defineProps({
   graphData: Object,
@@ -279,19 +298,182 @@ const selectedItem = ref(null)
 
 // A graph entity is an agent when the simulation's decisions carry its uuid.
 const trail = useAuditTrail(computed(() => props.simulationId))
-const nodeDecisions = computed(() => {
-  const node = selectedItem.value?.type === 'node' ? selectedItem.value.data : null
-  if (!node || !trail.hasTrail.value) return []
-  const byUuid = trail.entityDecisions(node.uuid)
-  if (byUuid.length) return byUuid
-  const name = (node.name || '').trim().toLowerCase()
-  return name ? (trail.data.value.decisions || []).filter(d => (d.agent || '').trim().toLowerCase() === name) : []
+// Focus: clicking an agent's node focuses that agent everywhere; the focused agent's
+// node gets an orange ring, whoever focused it (feed, inspector, run bar).
+const focus = computed(() => focusOf(props.simulationId))
+const agentOfNode = raw => {
+  if (!raw || !trail.hasTrail.value) return null
+  const byUuid = trail.entityDecisions(raw.uuid)
+  if (byUuid.length) return byUuid[0].agent_id
+  const name = (raw.name || '').trim().toLowerCase()
+  const hit = name && (trail.data.value.decisions || []).find(d => (d.agent || '').trim().toLowerCase() === name)
+  return hit ? hit.agent_id : null
+}
+const focusedUuids = computed(() => {
+  if (!focus.value.agentId || !trail.hasTrail.value) return new Set()
+  return new Set(trail.agentDecisions(focus.value.agentId).map(d => d.entity_uuid).filter(Boolean))
 })
-const nodeAvgStance = computed(() => {
-  const xs = nodeDecisions.value.map(d => d.annotation?.stance).filter(s => typeof s === 'number')
-  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null
+let nodeSelRef = null
+
+// ---- line strength: facts weighted by their sources, influence by reactions ----
+// Grey lines are knowledge-graph facts; their weight is how many sources state them.
+// Dark arrows are influence in the simulation: A -> B when B commented on, quoted,
+// reposted, liked or followed A's content (weighted 3/3/2/1/1, from the audit trail).
+// Strength is drawn as opacity: strong links are near-solid, weak ones barely visible.
+// Levels say what a link means, not a raw weight: the strongest relations, agents that
+// reacted to each other more than once, or every single reaction.
+const LINK_LEVELS = [
+  { id: 'strongest', label: 'Strongest', hint: 'Influence at least half as strong as the top link; facts stated by 3+ sources', facts: 3 },
+  { id: 'strong', label: 'Strong', hint: 'Agents that reacted to each other more than once; facts stated by 2+ sources', facts: 2 },
+  { id: 'all', label: 'All', hint: 'Every reaction and fact; one-off reactions stay faint', facts: 1 }
+]
+const linkLevel = ref('strong')
+const level = computed(() => LINK_LEVELS.find(l => l.id === linkLevel.value) || LINK_LEVELS[1])
+const shown = ref({ inf: 0, facts: 0, factsTotal: 0 })
+const influence = computed(() => trail.data.value?.influence || null)
+const influenceCount = computed(() => influence.value?.edges?.length || 0)
+const agentUuid = computed(() => {
+  const map = {}
+  for (const d of trail.data.value?.decisions || []) if (d.entity_uuid && map[d.agent_id] == null) map[d.agent_id] = d.entity_uuid
+  return map
 })
-const showEdgeLabels = ref(true) // Show edge labels by default
+const maxInfluence = computed(() => Math.max(1, ...(influence.value?.edges || []).map(e => e.weight)))
+const levelShows = e => {
+  const top = e.weight >= maxInfluence.value / 2
+  if (level.value.id === 'strongest') return top
+  if (level.value.id === 'strong') return top || e.count >= 2
+  return true
+}
+const kgWeight = d => (d.isSelfLoop ? (d.rawData?.selfLoopCount || 1) : (d.rawData?.episodes?.length || 1))
+let maxFactWeight = 1
+const kgWidth = d => 0.8 + Math.min(2.4, (kgWeight(d) - 1) * 0.8)
+const touchesFocus = d => {
+  const keep = focusedUuids.value
+  return keep.size > 0 && (keep.has(d.source?.rawData?.uuid) || keep.has(d.target?.rawData?.uuid))
+}
+// Facts stay in the background: faint, a little darker the more sources state them
+const factOpacity = d => {
+  if (touchesFocus(d)) return 0.55
+  const s = (kgWeight(d) - 1) / Math.max(1, maxFactWeight - 1)
+  return (focus.value.agentId ? 0.04 : 0.08) + 0.17 * s
+}
+const infStrength = e => e.weight / maxInfluence.value
+const infTouches = e => !!focus.value.agentId && (String(e.from) === focus.value.agentId || String(e.to) === focus.value.agentId)
+// Opacity is the strength signal: a curve so only the strongest links read as solid
+const infOpacity = e => {
+  const base = 0.04 + 0.88 * Math.pow(infStrength(e), 1.8)
+  if (!focus.value.agentId) return base
+  return infTouches(e) ? Math.max(base, 0.3) : base * 0.2
+}
+const infWidth = e => 1 + 2.2 * Math.sqrt(infStrength(e))
+const endId = end => (end && typeof end === 'object' ? end.id : end)
+let linkSelRef = null
+let nodeLabelSelRef = null
+let influenceGroupRef = null
+let influenceSelRef = null
+let nodesById = {}
+
+const ACTION_WORDS = { CREATE_COMMENT: 'comment', QUOTE_POST: 'quote', REPOST: 'repost', LIKE_POST: 'like', LIKE_COMMENT: 'like',
+  DISLIKE_POST: 'dislike', DISLIKE_COMMENT: 'dislike', FOLLOW: 'follow', MUTE: 'mute', CREATE_POST: 'post' }
+const actionWord = a => ACTION_WORDS[a] || (a || '').toLowerCase().replace('_', ' ')
+const decisionById = id => trail.index.value.byId.get(id) || null
+const decisionsOf = agentId => influence.value?.agents?.[String(agentId)]?.decisions || 0
+const dependence = edge => {
+  const total = decisionsOf(edge.to)
+  return total ? Math.round((edge.count / total) * 100) : 0
+}
+const focusAgentId = id => setFocus(props.simulationId, { agentId: String(id), eventId: null, batchId: null })
+
+function resetLinkStyles () {
+  linkSelRef?.attr('stroke', '#8A8A8A').attr('stroke-width', kgWidth).attr('stroke-opacity', factOpacity)
+}
+function influenceData () {
+  const uuid = agentUuid.value
+  return (influence.value?.edges || []).map(e => ({
+    key: `${e.source}->${e.target}`, from: e.source, to: e.target, weight: e.weight, count: e.count,
+    actions: e.actions, decisions: e.decisions, source: nodesById[uuid[e.source]], target: nodesById[uuid[e.target]]
+  })).filter(e => e.source && e.target)
+}
+function positionInfluence () {
+  influenceSelRef?.attr('d', d => {
+    const sx = d.source.x, sy = d.source.y, tx = d.target.x, ty = d.target.y
+    const dx = tx - sx, dy = ty - sy
+    const dist = Math.sqrt(dx * dx + dy * dy) || 1
+    // bend a little so the arrow does not sit on top of a fact line between the same nodes
+    const cx = (sx + tx) / 2 - (dy / dist) * dist * 0.18
+    const cy = (sy + ty) / 2 + (dx / dist) * dist * 0.18
+    const ex = tx - cx, ey = ty - cy
+    const elen = Math.sqrt(ex * ex + ey * ey) || 1
+    const r = 14
+    return `M${sx},${sy} Q${cx},${cy} ${tx - (ex / elen) * r},${ty - (ey / elen) * r}`
+  })
+}
+function updateInfluence () {
+  if (!influenceGroupRef) return
+  influenceSelRef = influenceGroupRef.selectAll('path')
+    .data(influenceData(), d => d.key)
+    .join(enter => enter.append('path')
+      .attr('fill', 'none')
+      .attr('stroke', '#111')
+      .attr('marker-end', 'url(#influence-arrow)')
+      .style('cursor', 'pointer')
+      .on('click', (event, d) => { event.stopPropagation(); selectedItem.value = { type: 'influence', data: d } })
+      // element opacity (not stroke-opacity) so the arrowhead fades with its line
+      .on('mouseenter', (event) => d3.select(event.currentTarget).style('opacity', 1))
+      .on('mouseleave', (event, d) => d3.select(event.currentTarget).style('opacity', infOpacity(d)))
+      .call(path => path.append('title')))
+  influenceSelRef.attr('stroke-width', infWidth)
+    .select('title').text(d => `${trail.agentName(d.from)} → ${trail.agentName(d.to)}: ${d.count} reaction${d.count === 1 ? '' : 's'}, ${dependence(d)}% of ${trail.agentName(d.to)}'s decisions`)
+  positionInfluence()
+  applyStrength()
+}
+function applyStrength () {
+  const minFacts = level.value.facts
+  const visible = new Set()
+  const counts = { inf: 0, facts: 0, factsTotal: 0 }
+  const factShown = d => kgWeight(d) >= minFacts || touchesFocus(d)
+  linkSelRef?.style('display', d => {
+    counts.factsTotal += 1
+    const ok = factShown(d)
+    if (ok) { counts.facts += 1; visible.add(endId(d.source)); visible.add(endId(d.target)) }
+    return ok ? null : 'none'
+  }).attr('stroke-opacity', factOpacity)
+  const labelShown = d => (showEdgeLabels.value && factShown(d) ? 'block' : 'none')
+  linkLabelsRef?.style('display', labelShown)
+  linkLabelBgRef?.style('display', labelShown)
+  influenceSelRef?.style('display', d => {
+    const ok = levelShows(d) || infTouches(d)
+    if (ok) { counts.inf += 1; visible.add(d.source.id); visible.add(d.target.id) }
+    return ok ? null : 'none'
+  }).style('opacity', infOpacity)
+  const keep = focusedUuids.value
+  const opacity = d => (visible.has(d.id) || keep.has(d.rawData?.uuid) ? 1 : 0.2)
+  nodeSelRef?.style('opacity', opacity)
+  nodeLabelSelRef?.style('opacity', opacity)
+  shown.value = counts
+}
+const shownText = computed(() => {
+  const { inf, facts, factsTotal } = shown.value
+  const parts = []
+  if (influenceCount.value) parts.push(`${inf} of ${influenceCount.value} influence links`)
+  parts.push(`${facts} of ${factsTotal} facts`)
+  return parts.join(' · ')
+})
+watch(linkLevel, applyStrength)
+watch(() => focus.value.agentId, applyStrength)
+watch(() => JSON.stringify((influence.value?.edges || []).map(e => [e.source, e.target, e.weight])) + JSON.stringify(agentUuid.value), updateInfluence)
+watch(focusedUuids, applyStrength)
+function applyAgentFocus () {
+  if (!nodeSelRef) return
+  const uuids = focusedUuids.value
+  nodeSelRef
+    .attr('r', d => (uuids.has(d.rawData?.uuid) ? 14 : 10))
+    .attr('stroke', d => (uuids.has(d.rawData?.uuid) ? '#FF5722' : '#fff'))
+    .attr('stroke-width', d => (uuids.has(d.rawData?.uuid) ? 5 : 2.5))
+}
+watch(focusedUuids, applyAgentFocus)
+
+const showEdgeLabels = ref(false) // Off by default: hundreds of labels bury the graph
 const expandedSelfLoops = ref(new Set()) // Expanded self-loop items
 const showSimulationFinishedHint = ref(false) // Hint shown after the simulation ends
 const wasSimulating = ref(false) // Whether we were previously simulating
@@ -535,6 +717,13 @@ const renderGraph = () => {
 
   // Links - use <path> to support curves
   const linkGroup = g.append('g').attr('class', 'links')
+  // Influence arrows sit above the fact lines and below the nodes
+  svg.append('defs').append('marker')
+    .attr('id', 'influence-arrow').attr('viewBox', '0 -5 10 10').attr('refX', 9).attr('refY', 0)
+    .attr('markerWidth', 4).attr('markerHeight', 4).attr('orient', 'auto')
+    .append('path').attr('d', 'M0,-5L10,0L0,5').attr('fill', '#111')
+  const influenceGroup = g.append('g').attr('class', 'influence')
+  nodesById = Object.fromEntries(nodes.map(n => [n.id, n]))
   
   // Compute the link path
   const getLinkPath = (d) => {
@@ -608,21 +797,23 @@ const renderGraph = () => {
     return { x: midX, y: midY }
   }
   
+  maxFactWeight = Math.max(1, ...edges.map(kgWeight))
   const link = linkGroup.selectAll('path')
     .data(edges)
     .enter().append('path')
-    .attr('stroke', '#C0C0C0')
-    .attr('stroke-width', 1.5)
+    .attr('stroke', '#8A8A8A')
+    .attr('stroke-width', kgWidth)
+    .attr('stroke-opacity', factOpacity)
     .attr('fill', 'none')
     .style('cursor', 'pointer')
     .on('click', (event, d) => {
       event.stopPropagation()
       // Reset previously selected edge styles
-      linkGroup.selectAll('path').attr('stroke', '#C0C0C0').attr('stroke-width', 1.5)
+      resetLinkStyles()
       linkLabelBg.attr('fill', 'rgba(255,255,255,0.95)')
       linkLabels.attr('fill', '#666')
       // Highlight the selected edge
-      d3.select(event.target).attr('stroke', '#3498db').attr('stroke-width', 3)
+      d3.select(event.target).attr('stroke', '#3498db').attr('stroke-width', 3).attr('stroke-opacity', 1)
       
       selectedItem.value = {
         type: 'edge',
@@ -642,11 +833,11 @@ const renderGraph = () => {
     .style('display', showEdgeLabels.value ? 'block' : 'none')
     .on('click', (event, d) => {
       event.stopPropagation()
-      linkGroup.selectAll('path').attr('stroke', '#C0C0C0').attr('stroke-width', 1.5)
+      resetLinkStyles()
       linkLabelBg.attr('fill', 'rgba(255,255,255,0.95)')
       linkLabels.attr('fill', '#666')
       // Highlight the corresponding edge
-      link.filter(l => l === d).attr('stroke', '#3498db').attr('stroke-width', 3)
+      link.filter(l => l === d).attr('stroke', '#3498db').attr('stroke-width', 3).attr('stroke-opacity', 1)
       d3.select(event.target).attr('fill', 'rgba(52, 152, 219, 0.1)')
       
       selectedItem.value = {
@@ -670,11 +861,11 @@ const renderGraph = () => {
     .style('display', showEdgeLabels.value ? 'block' : 'none')
     .on('click', (event, d) => {
       event.stopPropagation()
-      linkGroup.selectAll('path').attr('stroke', '#C0C0C0').attr('stroke-width', 1.5)
+      resetLinkStyles()
       linkLabelBg.attr('fill', 'rgba(255,255,255,0.95)')
       linkLabels.attr('fill', '#666')
       // Highlight the corresponding edge
-      link.filter(l => l === d).attr('stroke', '#3498db').attr('stroke-width', 3)
+      link.filter(l => l === d).attr('stroke', '#3498db').attr('stroke-width', 3).attr('stroke-opacity', 1)
       d3.select(event.target).attr('fill', '#3498db')
       
       selectedItem.value = {
@@ -686,6 +877,7 @@ const renderGraph = () => {
   // Keep references so label visibility can be toggled
   linkLabelsRef = linkLabels
   linkLabelBgRef = linkLabelBg
+  linkSelRef = link
 
   // Nodes group
   const nodeGroup = g.append('g').attr('class', 'nodes')
@@ -739,19 +931,27 @@ const renderGraph = () => {
       event.stopPropagation()
       // Reset all node styles
       node.attr('stroke', '#fff').attr('stroke-width', 2.5)
-      linkGroup.selectAll('path').attr('stroke', '#C0C0C0').attr('stroke-width', 1.5)
+      resetLinkStyles()
       // Highlight the selected node
       d3.select(event.target).attr('stroke', '#E91E63').attr('stroke-width', 4)
       // Highlight edges connected to this node
       link.filter(l => l.source.id === d.id || l.target.id === d.id)
         .attr('stroke', '#E91E63')
         .attr('stroke-width', 2.5)
+        .attr('stroke-opacity', 0.8)
       
-      selectedItem.value = {
-        type: 'node',
-        data: d.rawData,
-        entityType: d.type,
-        color: getColor(d.type)
+      // A simulated agent: focus it across the feed, run bar and inspector, which also
+      // shows its graph profile. Other entities keep the details box here.
+      const agentId = props.simulationId ? agentOfNode(d.rawData) : null
+      if (agentId != null) {
+        selectedItem.value = null
+        setFocus(props.simulationId, {
+          agentId: String(agentId), eventId: null, batchId: null,
+          entity: { agentId: String(agentId), name: d.rawData?.name, summary: d.rawData?.summary, type: d.type, color: getColor(d.type) }
+        })
+      } else {
+        selectedItem.value = { type: 'node', data: d.rawData, entityType: d.type, color: getColor(d.type) }
+        applyAgentFocus()
       }
     })
     .on('mouseenter', (event, d) => {
@@ -766,6 +966,9 @@ const renderGraph = () => {
     })
 
   // Node Labels
+  nodeSelRef = node
+  applyAgentFocus()
+
   const nodeLabels = nodeGroup.selectAll('text')
     .data(nodes)
     .enter().append('text')
@@ -778,9 +981,14 @@ const renderGraph = () => {
     .style('pointer-events', 'none')
     .style('font-family', 'system-ui, sans-serif')
 
+  nodeLabelSelRef = nodeLabels
+  influenceGroupRef = influenceGroup
+  updateInfluence()
+
   simulation.on('tick', () => {
     // Update link paths
     link.attr('d', d => getLinkPath(d))
+    positionInfluence()
     
     // Update edge label positions (no rotation; horizontal text is easier to read)
     linkLabels.each(function(d) {
@@ -817,7 +1025,7 @@ const renderGraph = () => {
   svg.on('click', () => {
     selectedItem.value = null
     node.attr('stroke', '#fff').attr('stroke-width', 2.5)
-    linkGroup.selectAll('path').attr('stroke', '#C0C0C0').attr('stroke-width', 1.5)
+    resetLinkStyles()
     linkLabelBg.attr('fill', 'rgba(255,255,255,0.95)')
     linkLabels.attr('fill', '#666')
   })
@@ -828,14 +1036,7 @@ watch(() => props.graphData, () => {
 }, { deep: true })
 
 // Watch the edge label toggle
-watch(showEdgeLabels, (newVal) => {
-  if (linkLabelsRef) {
-    linkLabelsRef.style('display', newVal ? 'block' : 'none')
-  }
-  if (linkLabelBgRef) {
-    linkLabelBgRef.style('display', newVal ? 'block' : 'none')
-  }
-})
+watch(showEdgeLabels, () => applyStrength())
 
 const handleResize = () => {
   nextTick(renderGraph)
@@ -1001,6 +1202,51 @@ onUnmounted(() => {
 }
 
 /* Edge Labels Toggle - Top Right */
+.strength-control {
+  position: absolute;
+  top: 108px;
+  right: 20px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: #FFF;
+  padding: 8px 12px;
+  border: 1px solid #E0E0E0;
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+  font-size: 12px;
+}
+.sc-row { display: flex; align-items: center; gap: 8px; }
+.sc-k { color: #555; }
+.sc-seg { display: inline-flex; border: 1px solid #000; }
+.sc-seg button { border: none; background: #FFF; color: #000; padding: 3px 9px; font: inherit; font-size: 12px; cursor: pointer; }
+.sc-seg button + button { border-left: 1px solid #000; }
+.sc-seg button.on { background: #000; color: #FFF; }
+.sc-seg button:not(.on):hover { background: #F2F2F2; }
+.sc-legend { display: flex; gap: 12px; color: #777; font-size: 11px; }
+.sc-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.sc-count { color: #999; font-size: 11px; }
+.l-know { width: 18px; height: 2px; background: #8A8A8A; opacity: .35; display: inline-block; }
+/* weak to strong: the same black, fading in */
+.l-inf { width: 22px; height: 3px; background: linear-gradient(90deg, rgba(17,17,17,.08), #111); display: inline-block; }
+.inf-pair { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.inf-pair button { border: 1px solid #000; background: #FFF; padding: 4px 8px; font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; }
+.inf-pair button:hover { background: #F2F2F2; }
+.inf-arrow { color: #000; font-weight: 700; }
+.inf-sum { font-size: 12px; color: #555; margin: 0 0 6px; }
+.inf-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+.inf-chip { font-family: 'JetBrains Mono', monospace; font-size: 10px; border: 1px solid #BDBDBD; color: #333; padding: 1px 6px; }
+.inf-dep { margin-bottom: 14px; }
+.dep-bar { height: 8px; background: #F2F2F2; margin: 4px 0; }
+.dep-bar i { display: block; height: 100%; background: #111; }
+.dep-text { font-size: 12px; color: #444; }
+.inf-row { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; border: none; border-top: 1px solid #F0F0F0;
+  background: none; padding: 7px 0; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.inf-row:hover .inf-text { text-decoration: underline; }
+.inf-act { font-family: 'JetBrains Mono', monospace; font-size: 9px; background: #000; color: #FFF; padding: 1px 5px; text-transform: uppercase; }
+.inf-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #333; }
+
 .edge-labels-toggle {
   position: absolute;
   top: 60px;
@@ -1168,37 +1414,7 @@ input:checked + .slider:before {
   border-top: 1px solid #F0F0F0;
 }
 
-/* On-chain decisions of the selected agent */
-.chain-section {
-  border: 2px solid #000;
-  box-shadow: 3px 3px 0 #000;
-  padding: 10px;
-  margin-bottom: 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.chain-section.empty { border: 1px dashed #BDBDBD; box-shadow: none; }
-.chain-head { display: flex; justify-content: space-between; align-items: baseline; }
-.chain-title { font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; }
-.chain-count { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #FF5722; }
-.chain-stance { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.chain-k { font-size: 11px; color: #888; }
-.chain-row {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px;
-  border: none; border-top: 1px solid #F0F0F0; background: none; padding: 6px 0; text-align: left; cursor: pointer; font: inherit;
-}
-.chain-row:hover .chain-sum { text-decoration: underline; }
-.chain-act { font-family: 'JetBrains Mono', monospace; font-size: 9px; background: #000; color: #FFF; padding: 1px 5px; }
-.chain-sum { font-size: 12px; color: #333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chain-dot { width: 7px; height: 7px; border-radius: 50%; background: #BDBDBD; }
-.chain-dot.finalized { background: #4CAF50; }
-.chain-open {
-  margin-top: 2px; border: 1px solid #000; background: #FFF; padding: 6px 8px; font: inherit; font-size: 12px;
-  font-weight: 600; cursor: pointer; text-align: left;
-}
-.chain-open:hover { background: #000; color: #FFF; }
-.chain-none { font-size: 12px; color: #888; }
+
 
 .section-title {
   font-size: 12px;

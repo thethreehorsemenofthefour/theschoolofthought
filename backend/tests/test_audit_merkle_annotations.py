@@ -470,3 +470,29 @@ def test_block_labels_use_mirofish_world_names():
     assert _label(both) == "Round 3"
     assert _label([{"platform": "reddit", "round_num": 2, "kind": "decision"}]) == "Round 2 · Topic Community"
     assert _label([{"platform": "system", "round_num": -1, "kind": "run_start"}]) == "Setup"
+
+
+def test_interview_and_closing_blocks_are_named():
+    from mirofish_audit.dashboard import _label
+
+    interview = [{"platform": "reddit", "round_num": 11, "kind": "decision"}, {"platform": "reddit", "round_num": 11, "kind": "command_manifest"}]
+    assert _label(interview) == "Interview · Topic Community"
+    assert _label([{"platform": "system", "round_num": -1, "kind": "recovery_manifest"}]) == "Run closed"
+
+
+def test_influence_counts_reactions_to_other_agents_content():
+    from mirofish_audit.dashboard import influence_of
+
+    post = {"event_id": "p", "agent_id": 1, "platform": "reddit", "action": "CREATE_POST", "summary_source": "model", "source_references": []}
+    comment = {"event_id": "c", "agent_id": 2, "platform": "reddit", "action": "CREATE_COMMENT", "summary_source": "model",
+               "source_references": [{"platform": "reddit", "kind": "post", "id": "6", "relation": "create_comment"}]}
+    like = {"event_id": "l", "agent_id": 3, "platform": "reddit", "action": "LIKE_POST", "summary_source": "model",
+            "source_references": [{"platform": "reddit", "kind": "post", "id": "6", "relation": "like_post"}]}
+    self_reply = {"event_id": "s", "agent_id": 1, "platform": "reddit", "action": "CREATE_COMMENT", "summary_source": "model",
+                  "source_references": [{"platform": "reddit", "kind": "post", "id": "6", "relation": "create_comment"}]}
+    outcomes = {"p": {"result": {"post_id": 6}}, "c": {"result": {"comment_id": 1}}, "l": {"result": {"post_id": 6}}}
+    result = influence_of([post, comment, like, self_reply], outcomes)
+    edges = {(e["source"], e["target"]): e for e in result["edges"]}
+    assert edges[(1, 2)]["weight"] == 3 and edges[(1, 3)]["weight"] == 1 and (1, 1) not in edges
+    assert result["reactions"] == {"p": ["c", "l"]}  # the liked post stays the author's; no self-replies
+    assert result["agents"]["2"] == {"decisions": 1, "reactive": 1} and result["agents"]["1"] == {"decisions": 2, "reactive": 0}

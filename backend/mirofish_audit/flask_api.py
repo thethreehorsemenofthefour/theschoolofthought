@@ -1,11 +1,12 @@
 """Flask blueprint for the audit chain dashboard: GET /api/audit/... plus POST verify."""
 
 import asyncio
+import json
 
 from flask import Blueprint, jsonify, request
 
 from . import dashboard
-from .solana import AuditConfig, SolanaClient, verify_event, verify_record
+from .solana import AuditConfig, RpcError, SolanaClient, verify_event, verify_record
 
 
 def create_audit_blueprint(data_dir) -> Blueprint:
@@ -64,6 +65,48 @@ def create_audit_blueprint(data_dir) -> Blueprint:
     def graph(simulation_id):
         store = dashboard.open_store(data_dir, simulation_id)
         return ok(dashboard.graph_view(store, run_id_from(store)))
+
+    @bp.get("/<simulation_id>/reasoning-check")
+    def reasoning_check(simulation_id):
+        """Results of experiments/cot_vs_interp for this simulation: CoT reading vs. activations."""
+        if not dashboard.SAFE_ID.match(simulation_id or ""):
+            return fail("Unknown simulation", 404)
+        for root in dashboard._roots(data_dir):
+            path = root / simulation_id / "reasoning_check.json"
+            if path.exists():
+                return ok(json.loads(path.read_text(encoding="utf-8")))
+        return fail("No reasoning check for this simulation yet", 404)
+
+    @bp.get("/<simulation_id>/tx/<signature>")
+    def transaction(simulation_id, signature):
+        """One anchoring transaction, read from the configured validator.
+
+        The public Solana Explorer cannot read a local validator from the browser, so
+        MiroFish fetches it here and says which block of this simulation it anchors.
+        """
+        if not dashboard.SIGNATURE.fullmatch(signature):
+            return fail("Not a Solana transaction signature", 400)
+        store = dashboard.open_store(data_dir, simulation_id)
+        try:
+            client = SolanaClient(AuditConfig.from_env())
+        except ValueError as exc:
+            return fail(str(exc), 400)
+
+        async def fetch():
+            answers = {}
+            try:
+                answers["genesis"] = await client.rpc("getGenesisHash")
+                answers["tx"] = await client.rpc("getTransaction", [signature, {
+                    "encoding": "jsonParsed", "commitment": "confirmed", "maxSupportedTransactionVersion": 0}])
+                statuses = await client.rpc("getSignatureStatuses", [[signature], {"searchTransactionHistory": True}])
+                answers["status"] = (statuses or {}).get("value", [None])[0]
+            except RpcError as exc:
+                answers["error"] = str(exc)
+            finally:
+                await client.close()
+            return answers
+
+        return ok(dashboard.transaction_view(store, signature, asyncio.run(fetch()), client.config.rpc_url))
 
     @bp.post("/<simulation_id>/verify")
     def verify(simulation_id):

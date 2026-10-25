@@ -90,7 +90,8 @@
         </div>
       </div>
 
-      <div class="action-controls">
+      <div v-if="viewingPast" class="action-controls"><span class="past-label">Earlier run · read-only</span></div>
+      <div v-else class="action-controls">
         <button v-if="phase === 1" class="action-btn ghost" :disabled="isStopping" title="Stop the run; recorded decisions stay on chain" @click="handleStopSimulation">
           {{ isStopping ? 'Stopping…' : '■ Stop' }}
         </button>
@@ -129,13 +130,22 @@
         </div>
       </div>
       
+      <!-- What the feed is filtered to (shared focus: graph, run bar, inspector) -->
+      <div v-if="focus.agentId || focusRound != null" class="focus-filter">
+        <span>Showing
+          <b v-if="focus.agentId">{{ trail.agentName(focus.agentId) }}</b><template v-if="focus.agentId && focusRound != null"> in </template><b v-if="focusRound != null">round {{ focusRound }}</b>
+          · {{ visibleActions.length }} of {{ allActions.length }} events</span>
+        <button type="button" @click="clearFocus(simulationId)">Show everything</button>
+      </div>
+      <p v-if="pastNotice" class="past-notice">{{ pastNotice }}</p>
+
       <!-- Timeline Feed -->
       <div class="timeline-feed">
         <div class="timeline-axis"></div>
         
         <TransitionGroup name="timeline-item">
           <div 
-            v-for="action in chronologicalActions" 
+            v-for="action in visibleActions" 
             :key="action._uniqueId || action.id || `${action.timestamp}-${action.agent_id}`" 
             class="timeline-item"
             :class="action.platform"
@@ -146,7 +156,8 @@
             
             <div
               class="timeline-card"
-              :class="{ traced: !!traces.get(action._uniqueId) }"
+              :class="{ traced: !!traces.get(action._uniqueId), selected: !!focus.eventId && traces.get(action._uniqueId)?.event_id === focus.eventId }"
+              :data-event="traces.get(action._uniqueId)?.event_id"
               :role="traces.get(action._uniqueId) ? 'button' : undefined"
               :tabindex="traces.get(action._uniqueId) ? 0 : undefined"
               :title="traces.get(action._uniqueId) ? 'Open this decision\'s Solana record' : undefined"
@@ -323,7 +334,8 @@ import {
   getRunStatusDetail
 } from '../api/simulation'
 import { generateReport } from '../api/report'
-import { openAudit, useAuditTrail } from '../composables/auditTrail'
+import { blockRound, clearFocus, focusOf, setFocus, useAuditTrail } from '../composables/auditTrail'
+import { peekRunActions } from '../api/audit'
 import StanceMeter from './chain/StanceMeter.vue'
 
 const { t } = useI18n()
@@ -361,7 +373,7 @@ const traces = computed(() => {
   const map = new Map()
   if (!trail.hasTrail.value) return map
   for (const action of allActions.value) {
-    const decision = trail.match(action)
+    const decision = action._eventId ? trail.index.value.byId.get(action._eventId) : trail.match(action)
     if (decision) map.set(action._uniqueId, decision)
   }
   return map
@@ -373,13 +385,68 @@ const latestTrailRound = computed(() => {
   return rounds.length ? Math.max(...rounds) : -1
 })
 const pad = n => String(n).padStart(3, '0')
+// Shared focus: clicking a card focuses its record, an agent name focuses that agent;
+// focusing an agent or a block anywhere filters this feed.
+const focus = computed(() => focusOf(props.simulationId))
+const focusRound = computed(() => {
+  const block = (trail.chain.value?.blocks || []).find(b => b.batch_id === focus.value.batchId)
+  return block ? blockRound(block) : null
+})
+const visibleActions = computed(() => allActions.value.filter(a =>
+  (!focus.value.agentId || String(a.agent_id) === focus.value.agentId) &&
+  (focusRound.value == null || a.round_num === focusRound.value)))
 const openTrace = action => {
   const decision = traces.value.get(action._uniqueId)
-  if (decision) openAudit(props.simulationId, { type: 'record', id: decision.event_id })
+  if (decision) setFocus(props.simulationId, { eventId: decision.event_id })
 }
 const openAgentTrail = action => {
-  if (action.agent_id != null) openAudit(props.simulationId, { type: 'agent', id: action.agent_id })
+  if (action.agent_id != null) setFocus(props.simulationId, { agentId: String(action.agent_id), eventId: null })
 }
+watch(() => focus.value.eventId, async id => {
+  if (!id) return
+  await nextTick()
+  scrollContainer.value?.querySelector(`[data-event="${id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+})
+
+// ---- earlier runs: archived feed, or a feed rebuilt from the run's on-chain decisions ----
+const viewingPast = computed(() => !trail.runs.isCurrent.value)
+const pastNotice = ref('')
+const feedFromDecisions = decisions => decisions.map(d => ({
+  _uniqueId: `d-${d.event_id}`, _eventId: d.event_id, round_num: d.round, timestamp: d.timestamp, platform: d.platform,
+  agent_id: d.agent_id, agent_name: trail.agentName(d.agent_id), action_type: d.action,
+  action_args: { ...(d.action_args || {}), content: d.content ?? d.action_args?.content }
+})).sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))
+async function showRun (run) {
+  if (!run) return
+  if (run.kind === 'current') {
+    pastNotice.value = ''
+    resetAllState()
+    try {
+      const res = await getRunStatus(props.simulationId)
+      if (res.success && res.data) attachToRun(res.data)
+    } catch (err) { /* the live view resumes on the next poll */ }
+    return
+  }
+  stopPolling()
+  phase.value = 2
+  allActions.value = []
+  actionIds.value = new Set()
+  if (run.has_feed) {
+    const data = await peekRunActions(props.simulationId, run.id)
+    allActions.value = (data?.all_actions || []).map(a => ({ ...a, _uniqueId: a.id || `${a.timestamp}-${a.platform}-${a.agent_id}-${a.action_type}` }))
+    pastNotice.value = ''
+  } else {
+    pastNotice.value = 'This run happened before runs were archived, so its feed was not kept. What you see is rebuilt from its decisions on the Solana audit chain.'
+  }
+}
+watch(() => trail.runs.selected.value?.id, (id, before) => {
+  if (id && before !== undefined && id !== before) showRun(trail.runs.selected.value)
+})
+// Audit-only runs: rebuild the feed once that run's decisions have loaded
+watch(() => [viewingPast.value, trail.data.value], ([past, data]) => {
+  const run = trail.runs.selected.value
+  if (past && run && !run.has_feed && data) allActions.value = feedFromDecisions(data.decisions || [])
+})
 
 // Computed
 // Actions in chronological order (newest last, i.e. at the bottom)
@@ -814,11 +881,13 @@ onUnmounted(() => {
   background: #FFF;
   padding: 12px 24px;
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   justify-content: space-between;
   align-items: center;
   border-bottom: 1px solid #EAEAEA;
   z-index: 10;
-  height: 64px;
+  min-height: 64px;
 }
 
 .status-group {
@@ -1319,6 +1388,12 @@ button.agent-info:hover .agent-name { text-decoration: underline; }
 .chip-dot { width: 6px; height: 6px; border-radius: 50%; background: #BDBDBD; display: inline-block; }
 .chain-chip.finalized .chip-dot { background: #4CAF50; }
 .action-controls { display: flex; align-items: center; gap: 8px; flex: none; }
+.past-label { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #6B5300; background: #FFF8E6; border: 1px solid #E8D18F; padding: 6px 10px; }
+.focus-filter { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 0 24px 8px; padding: 8px 12px; background: #FFF3EE; border: 1px solid #FF5722; font-size: 12px; }
+.focus-filter button { border: none; background: none; text-decoration: underline; cursor: pointer; font: inherit; font-weight: 600; color: #000; }
+.past-notice { margin: 0 24px 10px; padding: 8px 12px; background: #FFF8E6; border-left: 3px solid #E8B100; font-size: 12px; line-height: 1.45; }
+.timeline-card.selected { border-color: #FF5722; box-shadow: 0 0 0 2px #FF5722; }
 .action-btn.ghost {
   background: #FFF;
   color: #000;

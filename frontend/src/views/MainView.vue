@@ -21,7 +21,6 @@
       </div>
 
       <div class="header-right">
-        <ChainLink :simulation-id="latestSimulationId" />
         <LanguageSwitcher />
         <div class="step-divider"></div>
         <div class="workflow-step">
@@ -91,7 +90,6 @@ import Step2EnvSetup from '../components/Step2EnvSetup.vue'
 import { generateOntology, getProject, buildGraph, getTaskStatus, getGraphData } from '../api/graph'
 import { getPendingUpload, clearPendingUpload } from '../store/pendingUpload'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
-import ChainLink from '../components/chain/ChainLink.vue'
 import ProjectSimulations from '../components/ProjectSimulations.vue'
 
 const route = useRoute()

@@ -1,12 +1,28 @@
 <template>
   <router-view />
-  <!-- Solana audit slide-over, opened from feed cards, graph nodes and block strips on any page -->
-  <AuditDrawer />
+  <!-- Solana audit inspector, docked on the right; it follows whatever is focused -->
+  <Inspector />
 </template>
 
 <script setup>
 // Pages are managed by Vue Router
-import AuditDrawer from './components/chain/AuditDrawer.vue'
+import { watch } from 'vue'
+import { useRoute } from 'vue-router'
+import Inspector from './components/chain/Inspector.vue'
+import { closeInspector, inspector } from './composables/auditTrail'
+
+const route = useRoute()
+
+// Dock the inspector: the page beside it narrows instead of being covered, and the
+// graph re-measures itself after the panel slides in or out.
+watch(() => [inspector.open, inspector.wide], ([open, wide]) => {
+  document.body.classList.toggle('inspector-docked', open)
+  document.body.style.setProperty('--inspector-width', wide ? '760px' : '460px')
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 260)
+}, { immediate: true })
+
+// A different page means a different context.
+watch(() => route.path, () => closeInspector())
 </script>
 
 <style>
@@ -24,6 +40,12 @@ import AuditDrawer from './components/chain/AuditDrawer.vue'
   color: #000000;
   background-color: #ffffff;
 }
+
+/* Docked inspector: everything under the header makes room for it */
+.main-view > :not(.app-header) { transition: margin-right .2s ease; }
+body.inspector-docked .main-view > :not(.app-header) { margin-right: var(--inspector-width, 460px); }
+@media (max-width: 900px) { body.inspector-docked .main-view > :not(.app-header) { margin-right: 0; } }
+@media (prefers-reduced-motion: reduce) { .main-view > :not(.app-header) { transition: none; } }
 
 /* Scrollbar style */
 ::-webkit-scrollbar {

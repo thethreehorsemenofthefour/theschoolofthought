@@ -6,6 +6,8 @@ import SimulationRunView from '../views/SimulationRunView.vue'
 import ReportView from '../views/ReportView.vue'
 import InteractionView from '../views/InteractionView.vue'
 import ChainView from '../views/ChainView.vue'
+import TransactionView from '../views/TransactionView.vue'
+import ReasoningCheckView from '../views/ReasoningCheckView.vue'
 
 const routes = [
   {
@@ -47,6 +49,18 @@ const routes = [
     path: '/chain/:simulationId?',
     name: 'Chain',
     component: ChainView
+  },
+  {
+    // ?sim=<simulation id>: which audit trail to match the transaction against
+    path: '/tx/:signature',
+    name: 'Transaction',
+    component: TransactionView,
+    props: true
+  },
+  {
+    path: '/reasoning/:simulationId',
+    name: 'ReasoningCheck',
+    component: ReasoningCheckView
   }
 ]
 

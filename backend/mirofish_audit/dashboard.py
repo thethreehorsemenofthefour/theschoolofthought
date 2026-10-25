@@ -1,5 +1,6 @@
 """Read models for the audit chain dashboard: blocks, trees, records and the thought graph."""
 
+import ipaddress
 import json
 import os
 import re
@@ -7,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
-from . import merkle
+from . import codec, merkle
 from .runtime import store_path
 from .store import AuditStore
 
@@ -18,9 +19,31 @@ MAX_TREE_LEAVES = 1024
 DEFAULT_RPC = "https://api.devnet.solana.com"
 
 
-def explorer_url(kind: str, value: str, rpc_url: str | None = None) -> str:
-    """Solana Explorer link for a tx or address on the configured cluster (no credentials)."""
+MEMO_PROGRAM = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+SIGNATURE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{64,90}$")
+
+
+def is_local_rpc(url: str) -> bool:
+    """True for a validator on this machine or a private network (localhost, 127.x, 10.x, ...)."""
+    host = urlparse(url).hostname or ""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_private or address.is_link_local
+
+
+def explorer_url(kind: str, value: str, rpc_url: str | None = None) -> str | None:
+    """Solana Explorer link for a tx or address on the configured cluster (no credentials).
+
+    None for a local validator: explorer.solana.com is a public site, and browsers block
+    public sites from reading 127.0.0.1, so MiroFish shows those transactions itself.
+    """
     url = rpc_url or os.environ.get("SOLANA_RPC_URL", DEFAULT_RPC)
+    if is_local_rpc(url):
+        return None
     if "devnet" in url:
         suffix = "?cluster=devnet"
     elif "testnet" in url:
@@ -31,6 +54,137 @@ def explorer_url(kind: str, value: str, rpc_url: str | None = None) -> str:
         parsed = urlparse(url)
         suffix = "?cluster=custom&customUrl=" + quote(f"{parsed.scheme}://{parsed.netloc}{parsed.path}", safe="")
     return f"https://explorer.solana.com/{kind}/{value}{suffix}"
+
+
+def rpc_label(url: str) -> str:
+    """Host and port of the RPC endpoint, without paths or keys that may carry credentials."""
+    parsed = urlparse(url)
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.hostname or 'unknown'}{port}"
+
+
+def find_transaction(store: AuditStore, signature: str):
+    """The run, block height and batch this store anchored with ``signature``, if any."""
+    for run in store.runs():
+        for index, batch in enumerate(store.batches(run["run_id"])):
+            if any(t["signature"] == signature for t in batch["transactions"]):
+                return run, index, batch
+    return None, None, None
+
+
+def _memo_view(text: str, batch: dict | None) -> dict:
+    """Decode a memo: a Merkle root (GOT1), a slice of full records (MFA1) or anything else."""
+    view = {"text": text, "kind": "other"}
+    if text.startswith(f"{merkle.PREFIX}:"):
+        try:
+            parsed = merkle.parse_memo(text)
+        except ValueError:
+            return view
+        view.update(kind="merkle", **parsed)
+        if batch:
+            view["matches_block"] = (parsed["root"] == batch.get("root") and parsed["count"] == batch["record_count"]
+                                     and parsed["first_sequence"] == batch["first_sequence"]
+                                     and parsed["last_sequence"] == batch["last_sequence"])
+    elif text.startswith(f"{codec.PREFIX}:"):
+        fields = text.split(":", 4)
+        if len(fields) == 5:
+            try:
+                view.update(kind="records", batch_id=fields[1], part=int(fields[2], 16) + 1,
+                            parts=int(fields[3], 16), payload_chars=len(fields[4]))
+            except ValueError:
+                return view
+            if batch:
+                view["matches_block"] = fields[1] == batch["batch_id"]
+    return view
+
+
+MEMO_LOG = re.compile(r'^Program log: Memo \(len \d+\): "(.*)"$')
+
+
+def _memos_from_logs(logs: list[str]) -> list[str]:
+    """Memo text as the Memo program logs it, for nodes that return instructions unparsed."""
+    return [m.group(1) for m in (MEMO_LOG.match(line) for line in logs) if m]
+
+
+def transaction_view(store: AuditStore, signature: str, chain: dict, rpc_url: str) -> dict:
+    """One anchoring transaction: what the validator returns for it and what it anchors here.
+
+    ``chain`` holds the raw RPC answers: ``genesis``, ``tx`` (getTransaction, jsonParsed),
+    ``status`` (getSignatureStatuses entry) and ``error`` when the validator could not be read.
+    """
+    run, index, batch = find_transaction(store, signature)
+    view = {
+        "signature": signature,
+        "rpc": rpc_label(rpc_url),
+        "local": is_local_rpc(rpc_url),
+        "explorer_url": explorer_url("tx", signature, rpc_url),
+        "error": chain.get("error"),
+        "found": bool(chain.get("tx")),
+        "anchors": None,
+    }
+    if run:
+        records = _payloads(store, batch["batch_id"])
+        ids = store.batch_event_ids(batch["batch_id"])
+        view["anchors"] = {
+            "run_id": run["run_id"],
+            "index": index,
+            "batch_id": batch["batch_id"],
+            "label": _label(records),
+            "mode": batch.get("mode") or "full",
+            "state": batch["state"],
+            "root": batch.get("root"),
+            "record_count": batch["record_count"],
+            "kinds": dict(Counter(r["kind"] for r in records)),
+            "first_sequence": batch["first_sequence"],
+            "last_sequence": batch["last_sequence"],
+            # Recompute the tree from the records this machine holds
+            "root_matches_records": batch.get("root") is None or merkle.root(ids) == batch.get("root"),
+            "signer": run.get("signer"),
+        }
+    if chain.get("genesis") is not None and run:
+        view["same_cluster"] = chain["genesis"] == run.get("genesis_hash")
+    status = chain.get("status") or {}
+    view["confirmation"] = status.get("confirmationStatus")
+    view["confirmations"] = status.get("confirmations")
+
+    tx = chain.get("tx")
+    if not tx:
+        return view
+    message = tx["transaction"]["message"]
+    meta = tx.get("meta") or {}
+    accounts = [{"pubkey": k["pubkey"], "signer": bool(k.get("signer")), "writable": bool(k.get("writable"))}
+                if isinstance(k, dict) else {"pubkey": k, "signer": i == 0, "writable": i == 0}
+                for i, k in enumerate(message.get("accountKeys", []))]
+    instructions, memo_texts = [], []
+    for ins in message.get("instructions", []):
+        program_id = ins.get("programId")
+        if program_id is None and "programIdIndex" in ins:
+            program_id = accounts[ins["programIdIndex"]]["pubkey"]
+        is_memo = program_id == MEMO_PROGRAM or ins.get("program") == "spl-memo"
+        instructions.append({"program": "Memo" if is_memo else ins.get("program") or "program", "program_id": program_id})
+        if is_memo and isinstance(ins.get("parsed"), str):
+            memo_texts.append(ins["parsed"])
+    logs = meta.get("logMessages") or []
+    if not memo_texts:
+        memo_texts = _memos_from_logs(logs)
+    view.update(
+        slot=tx.get("slot"),
+        block_time=tx.get("blockTime"),
+        success=meta.get("err") is None,
+        err=meta.get("err"),
+        fee=meta.get("fee"),
+        compute_units=meta.get("computeUnitsConsumed"),
+        version=tx.get("version"),
+        recent_blockhash=message.get("recentBlockhash"),
+        signer=accounts[0]["pubkey"] if accounts else None,
+        accounts=accounts,
+        instructions=instructions,
+        memos=[_memo_view(t, batch) for t in memo_texts],
+        logs=logs,
+    )
+    if run:
+        view["signer_matches_run"] = view["signer"] == run.get("signer")
+    return view
 
 
 def _roots(data_dir) -> list[Path]:
@@ -88,6 +242,13 @@ def _payloads(store: AuditStore, batch_id: str) -> list[dict]:
 
 
 def _label(records: list[dict]) -> str:
+    kinds = {r["kind"] for r in records}
+    # Interviews after the run (Step 5, report tools) are their own checkpoints
+    if "command_manifest" in kinds:
+        worlds = sorted({r["platform"] for r in records if r["platform"] in WORLD_NAMES})
+        return "Interview" + (f" · {WORLD_NAMES[worlds[0]]}" if len(worlds) == 1 else "")
+    if "recovery_manifest" in kinds:
+        return "Run closed"
     rounds = sorted({(r["platform"], r["round_num"]) for r in records if r["round_num"] >= 0})
     if not rounds:
         return "Setup" if any(r["kind"] in ("run_start", "question", "assumption") for r in records) else "System"
@@ -265,7 +426,63 @@ def decisions_view(store: AuditStore, run_id: str) -> dict:
 
     return {"run": store.status(run_id), "question": question, "assumptions": assumptions,
             "agents": {str(k): v for k, v in names.items()}, "decisions": [view(r) for r in decisions],
-            "capture_errors": errors}
+            "capture_errors": errors, "influence": influence_of(decisions, outcomes)}
+
+
+# How strongly a reaction ties the reacting agent to the author it reacted to.
+REACTION_WEIGHTS = {"CREATE_COMMENT": 3, "QUOTE_POST": 3, "REPOST": 2, "LIKE_POST": 1, "LIKE_COMMENT": 1,
+                    "DISLIKE_POST": 1, "DISLIKE_COMMENT": 1, "FOLLOW": 1, "MUTE": 1}
+
+
+def influence_of(decisions: list[dict], outcomes: dict) -> dict:
+    """Who reacted to whom, from explicit targets only (the post, comment or agent a
+    decision acted on), never inferred.
+
+    edges      author agent -> reacting agent: count, weight (by reaction type), actions, decision ids
+    reactions  decision id -> ids of decisions that reacted to what it created (cascade trees)
+    agents     per agent: its decisions, and how many of them reacted to another agent (dependence)
+    """
+    by_id = {d["event_id"]: d for d in decisions}
+    created = {}
+    for decision_id, outcome in outcomes.items():
+        decision = by_id.get(decision_id)
+        if not decision:
+            continue
+        result = outcome.get("result") or {}
+        for key, kind in (("post_id", "post"), ("new_post_id", "post"), ("comment_id", "comment")):
+            if result.get(key) is not None:
+                created.setdefault((decision.get("platform"), kind, str(result[key])), decision)
+    edges, reactions, agents = {}, {}, {}
+    for decision in decisions:
+        agent = decision.get("agent_id")
+        if agent is None:
+            continue
+        stats = agents.setdefault(str(agent), {"decisions": 0, "reactive": 0})
+        if decision.get("summary_source") != "system":
+            stats["decisions"] += 1
+        sources = set()
+        for ref in decision.get("source_references", []):
+            if ref.get("kind") == "agent":
+                source = int(ref["id"]) if str(ref.get("id", "")).isdigit() else None
+            else:
+                origin = created.get((ref.get("platform"), ref.get("kind"), str(ref.get("id"))))
+                source = origin.get("agent_id") if origin else None
+                # Cascades are about other agents: replies to one's own post don't count
+                if origin and origin["event_id"] != decision["event_id"] and origin.get("agent_id") != agent:
+                    reactions.setdefault(origin["event_id"], []).append(decision["event_id"])
+            if source is None or source == agent:
+                continue
+            sources.add(source)
+        for source in sources:
+            edge = edges.setdefault((source, agent), {"source": source, "target": agent, "count": 0, "weight": 0,
+                                                      "actions": {}, "decisions": []})
+            edge["count"] += 1
+            edge["weight"] += REACTION_WEIGHTS.get(decision.get("action"), 1)
+            edge["actions"][decision.get("action")] = edge["actions"].get(decision.get("action"), 0) + 1
+            edge["decisions"].append(decision["event_id"])
+        if sources and decision.get("summary_source") != "system":
+            stats["reactive"] += 1
+    return {"edges": sorted(edges.values(), key=lambda e: -e["weight"]), "reactions": reactions, "agents": agents}
 
 
 def graph_view(store: AuditStore, run_id: str) -> dict:

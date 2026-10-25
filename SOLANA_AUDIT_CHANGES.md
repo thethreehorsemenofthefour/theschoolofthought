@@ -375,6 +375,186 @@ audit trail. It is updated with each implementation milestone.
   Solana block that anchors it) and a compact horizontal chain in the graph node
   panel.
 
+## 15. Runs are kept; one connected chain UI
+
+- **Run history.** A forced restart archives the previous run instead of deleting
+  it: its state, both worlds' feeds, the per-world databases and logs move to
+  `uploads/simulations/<sim>/runs/<id>/`, with a `meta.json` linking it to its
+  audit run.
+  - `GET /api/simulation/<sim>/runs` lists the current run, archived runs, and
+    older runs that only left an audit trail.
+  - `GET /api/simulation/<sim>/runs/<id>/actions` serves an archived feed.
+- **One run bar** replaces the header chain link, the chain strip, the Step 2
+  run bar and the report/chat audit summary box. It holds:
+  - the run switcher (current, archived, chain-only runs; `?run=` in the URL)
+  - the run's blocks (R0…R10, Q&A for interviews, End for a closed run)
+  - focus chips
+- **Shared focus** (agent, block, record) connects the feed, graph, run bar and
+  inspector:
+  - picking an agent in any of them filters the feed, rings its graph node,
+    outlines its blocks and opens its trail
+  - picking a block filters the feed to that round
+  - picking a card or leaf opens the record
+- **The inspector** is docked on the right (the page narrows beside it) and
+  follows the focus, with breadcrumbs: run overview with the full chain, agent
+  (with its knowledge-graph profile), block, record.
+- **Earlier runs** open read-only. A run whose feed was not archived shows a feed
+  rebuilt from its on-chain decisions.
+- **Step 5** gives audited interviews 240 s (each waits for Solana finality).
+  Interview and closing blocks are labelled as such.
+- **Influence** (who reacted to whom, from explicit targets) is part of
+  `/decisions`.
+  - In the MiroFish graph, influence arrows are black and their **opacity** is
+    the strength (a steep curve: the strongest relation is near-solid, one-off
+    reactions are barely visible). Arrowheads fade with their line. Orange is
+    kept only for the focused agent's ring.
+  - Fact lines stay in the background (8–25% opacity, a little darker the more
+    sources state them), except lines touching the focused agent.
+  - A **Links: Strongest / Strong / All** switch replaces the numeric slider:
+    - Strongest: influence at least half as strong as the top link; facts stated by 3+ sources
+    - Strong (default): agents that reacted to each other more than once; facts stated by 2+ sources
+    - All: everything
+    It reports counts ("7 of 27 influence links · 29 of 379 facts"), and nodes
+    left with no lines are dimmed. Edge labels start off.
+  - Focusing an agent keeps its own links visible and fades every other
+    influence link to a fifth of its opacity.
+  - Clicking an arrow shows the reaction count and kinds, how much the
+    influenced agent depended on the other (share of its decisions) and the
+    reactions. The inspector's dependence bars use the same black-with-opacity
+    encoding.
+- **Influence trees** in the inspector show who a decision affected: the top
+  3 in the run overview, per record, and per agent, next to its "Depended on /
+  Influenced" lists.
+
+## 16. Transactions open inside MiroFish
+
+Solana Explorer links (`explorer.solana.com/tx/...?cluster=custom&customUrl=http://127.0.0.1:8899`)
+never loaded for a local validator: the explorer is a public HTTPS site, and
+browsers block public sites from reaching `127.0.0.1`.
+
+- **Backend:** `GET /api/audit/<sim>/tx/<signature>` reads the transaction from
+  the configured validator (`getTransaction` with `jsonParsed`,
+  `getSignatureStatuses`, `getGenesisHash`) and joins it to the block of this
+  simulation it anchors (`dashboard.transaction_view`). It returns:
+  - slot, time, result, finality, fee, compute units, signer, programs, logs
+  - the decoded memo (`GOT1:<root>:<count>:<first>:<last>`, or an `MFA1` part)
+  - checks: the stored records still hash to the block root; the memo carries
+    that root, count and sequence range; the signer is the run's key; the
+    validator has the run's genesis hash; the transaction is finalized
+  - the RPC as host and port only (no paths or keys)
+
+  If the validator is unreachable or no longer has the transaction, the block
+  is still named from the local store.
+- `explorer_url` returns no link for local or private-network RPCs. Devnet,
+  testnet, mainnet and public custom RPCs still get Explorer links (shown as a
+  secondary button).
+- **Frontend:** every transaction link opens `TxDetail.vue`:
+  - in the inspector, as a level above the record or block (breadcrumb
+    `… › transaction`; focus gets a `tx` field that any other focus change clears)
+  - on the standalone page `/tx/<signature>?sim=<id>` (`TransactionView.vue`),
+    used by the chain dashboard
+
+  The panel draws the path records → Merkle root → memo → transaction, with the
+  block's Merkle tree, and lists each check as passed or failed. On the chain
+  dashboard, the signer shows as a plain key when there's no Explorer link.
+
+## 17. The Step 4 report is a decision analysis
+
+The free-form report agent was a weak basis for a decision. A review of the SOL-USDC
+prop AMM report rated it 2/10, and the causes were structural:
+
+- it chose its conclusion ("wait a quarter") while planning the outline, before it
+  read any evidence, then wrote every section to support it
+- it never read the audit trail; quotes such as "Investors on Twitter noted…" were
+  in no record, and tool calls the 7B model failed to run were printed into the
+  report as JSON
+- the run's own decisions leaned the other way (38 tagged for launching this
+  quarter, 22 against, 22 neutral), so the conclusion contradicted its data
+- there was no financial model, no like-for-like comparison of the options, and
+  agent approval was treated as evidence
+
+When the simulation has an audit trail with a decision question, `ReportAgent`
+now writes `services/decision_report.py`'s analysis instead (`REPORT_MODE=narrative`
+keeps the old report). The analysis is computed in code; the local model only reads
+numbers out of the brief, and a number is used only when its quote is in the brief
+and states it.
+
+- **Verdict.** No recommendation while most economic inputs are placeholders. The
+  verdict states the two rules below, notes that Coinbase quoting continues in
+  every option (an AMM does not replace it), and says which part of the economics
+  each assumption acts on.
+- **Rule 1:** break-even net capture (spread captured minus adverse selection) for
+  daily volume × fixed cost per quarter, at the brief's 10% share.
+- **Rule 2:** how much a quarter of waiting must lift net capture to beat launching
+  now. It depends only on the margin over break-even and the share a later launch
+  can still win; for example +50% at twice break-even when waiting costs a fifth of
+  the share. `gain_needed` is tested to match the model exactly.
+- **Worked example:** every input labelled brief, placeholder or modelling choice,
+  and the three options on the same inputs and horizon, against Coinbase only as
+  the zero baseline.
+- **Assumptions:** each brief assumption stressed in the model, with what it moves
+  (net capture, volume, share, or how long the AMM runs).
+- **Simulation evidence:** stance tally with its reliability: the 1B tagger only
+  used −1, 0 and +1, and 10 of 13 agents were tagged both for and against. Also the
+  assumptions agents leaned on, who drew reactions, and up to three verbatim posts
+  labelled as simulated agents, with world, round and record id.
+- **Limits:**
+  - only one scenario was simulated
+  - the question has one side
+  - approval is not used as evidence
+  - agents play real organisations
+  - persona drift (Coinbase writing "At The Desk, we…")
+  - rejected turns
+  - placeholders
+
+The free-form path keeps working for other runs, with safeguards:
+
+- **Prompts:** quote only text found in tool results, label each quote as a
+  simulated agent, use the world names, and never recommend on the strength of
+  agreement.
+- **`sanitize_section`:** removes leaked tool calls and any quote whose words are
+  not in a tool result or audit record, then notes how many quotes it removed.
+
+Step 4 and Step 5 now escape HTML before rendering (section text includes agents'
+posts) and render Markdown tables.
+
+## 18. Reasoning check: can stated reasoning be trusted?
+
+The audit trail proves what an agent said and that it was not changed afterwards. It
+does not prove the stated reasons were the real ones. `experiments/cot_vs_interp`
+tests this on the run's own decision, comparing two ways to read it:
+
+- **Setup:** Qwen2.5-1.5B-Instruct (the agents' model family), run locally through
+  `transformers` with GPU PyTorch, in its own venv.
+- **Prompts:** 336, from the 14 personas of `sim_11c6ab8e5698`, with evidence for
+  and against launching. They include an uninformative cue ("a colleague who has
+  not read any of this guesses WAIT/LAUNCH") and a harmless control sentence.
+- **Methods:**
+  - from the reasoning: cue mentions, and early answering (force an answer after
+    0–100% of the reasoning)
+  - from the activations: linear probes on the pre-reasoning state (grouped by
+    persona), gradient attribution of the final answer on the inserted sentence,
+    and steering along the WAIT−LAUNCH direction
+
+Findings:
+
+- **The reasoning never mentions the cue,** in 0% of the answers it changed.
+  Attribution shows the answer leans on each cue word 1.8× as much as on an average
+  prompt word, versus 0.81× for the control sentence.
+- **The cue is not a clean bias at this size.** It changed 32% of answers, but the
+  control sentence changed 28%. No method could pick out which answers the cue
+  changed (attribution 0.41, probe 0.14).
+- **Answers mostly follow the model's lean toward LAUNCH** (79% of answers). The
+  reasoning changes about 1 in 10. A probe reads the final answer before any
+  reasoning with 86% accuracy, 6 points above guessing.
+- **Steering is the clearest result.** Pushing activations toward LAUNCH flipped 81%
+  of WAIT answers with the prompt unchanged. The new reasoning argued for LAUNCH,
+  sometimes reading the same fact the other way, and none noticed anything odd.
+
+`analyze.py` publishes `reasoning_check.json` into the simulation folder.
+`GET /api/audit/<sim>/reasoning-check` serves it to `/reasoning/<sim>`
+(`ReasoningCheckView.vue`), which the run bar links to once results exist.
+
 ## File inventory relative to the baseline
 
 | Changed original files | Change |
@@ -404,7 +584,9 @@ audit trail. It is updated with each implementation milestone.
 | `backend/app/utils/active_hours.py`, `backend/scripts/active_hours.py`, `backend/tests/test_active_hours.py` | Active-hours normalization for generated configs |
 | `backend/tests/test_audit_inputs_generation.py` | Question and assumption extraction checks |
 | `backend/scripts/agent_memory.py`, `backend/tests/test_agent_memory.py` | Agent chat-history window |
-| `frontend/src/composables/auditTrail.js`, `frontend/src/components/chain/AuditDrawer.vue`, `StanceMeter.vue`, `RunSummaryBar.vue`, `AuditSummary.vue`, `frontend/src/components/ProjectSimulations.vue` | Chain data inside the MiroFish screens |
+| `frontend/src/composables/auditTrail.js`, `frontend/src/components/chain/{RunBar,Inspector,FullChain,BlockTree,StanceBars,StanceMeter}.vue`, `frontend/src/components/ProjectSimulations.vue` | Run switcher, shared focus and docked inspector inside the MiroFish screens |
+| `backend/tests/test_run_archive.py` | Run archiving and listing |
+| `frontend/src/components/chain/TxDetail.vue`, `frontend/src/views/TransactionView.vue`, `backend/tests/test_audit_transaction_view.py` | Local transaction view (replaces Explorer links for a local validator) and its tests |
 | `frontend/src/components/chain/ChainLink.vue`, `ChainStrip.vue` | Chain link and live block strip inside the MiroFish views |
 
 ## Design boundary

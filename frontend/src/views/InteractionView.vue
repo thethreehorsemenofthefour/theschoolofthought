@@ -21,7 +21,6 @@
       </div>
 
       <div class="header-right">
-        <ChainLink :simulation-id="simulationId || ''" />
         <LanguageSwitcher />
         <div class="step-divider"></div>
         <div class="workflow-step">
@@ -35,6 +34,9 @@
         </span>
       </div>
     </header>
+
+    <!-- Run and audit chain of the simulation behind this report -->
+    <RunBar v-if="simulationId" :simulation-id="simulationId" />
 
     <!-- Main Content Area -->
     <main class="content-area">
@@ -75,7 +77,7 @@ import { getProject, getGraphData } from '../api/graph'
 import { getSimulation } from '../api/simulation'
 import { getReport } from '../api/report'
 import LanguageSwitcher from '../components/LanguageSwitcher.vue'
-import ChainLink from '../components/chain/ChainLink.vue'
+import RunBar from '../components/chain/RunBar.vue'
 
 const route = useRoute()
 const router = useRouter()

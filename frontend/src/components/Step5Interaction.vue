@@ -13,7 +13,6 @@
             </div>
             <h1 class="main-title">{{ reportOutline.title }}</h1>
             <p class="sub-title">{{ reportOutline.summary }}</p>
-            <AuditSummary v-if="simulationId" class="report-audit" :simulation-id="simulationId" />
             <div class="header-divider"></div>
           </div>
 
@@ -74,7 +73,6 @@
             <div class="waiting-ring"></div>
           </div>
           <span class="waiting-text">Waiting for Report Agent...</span>
-          <AuditSummary v-if="simulationId" class="report-audit waiting" :simulation-id="simulationId" />
         </div>
       </div>
 
@@ -421,7 +419,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AuditSummary from './chain/AuditSummary.vue'
 import { openAudit, useAuditTrail } from '../composables/auditTrail'
 import { chatWithReport, getReport, getAgentLog } from '../api/report'
 import { interviewAgents, getSimulationProfilesRealtime } from '../api/simulation'
@@ -583,6 +580,18 @@ const renderMarkdown = (content) => {
   if (!content) return ''
   
   let processedContent = content.replace(/^##\s+.+\n+/, '')
+  // Escape HTML (agents' posts are quoted); a '>' that starts a line marks a quote
+  processedContent = processedContent
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, (m, offset, str) => (offset === 0 || str[offset - 1] === '\n' ? '>' : '&gt;'))
+  // Tables, kept on one line so <br> does not split them
+  processedContent = processedContent.replace(/^(\|.*\|)\n\|[\s:|-]+\|\n((?:\|.*\|(?:\n|$))+)/gm, (m, head, body) => {
+    const cells = row => row.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim())
+    const th = cells(head).map(c => `<th>${c}</th>`).join('')
+    const trs = body.trim().split('\n').map(r => `<tr>${cells(r).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')
+    return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table></div>\n`
+  })
   let html = processedContent.replace(/```(\w*)\n([\s\S]*?)```/g, '<pre class="code-block"><code>$2</code></pre>')
   html = html.replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>')
   html = html.replace(/^#### (.+)$/gm, '<h5 class="md-h5">$1</h5>')
@@ -625,8 +634,8 @@ const renderMarkdown = (content) => {
   html = html.replace(/<p class="md-p"><\/p>/g, '')
   html = html.replace(/<p class="md-p">(<h[2-5])/g, '$1')
   html = html.replace(/(<\/h[2-5]>)<\/p>/g, '$1')
-  html = html.replace(/<p class="md-p">(<ul|<ol|<blockquote|<pre|<hr)/g, '$1')
-  html = html.replace(/(<\/ul>|<\/ol>|<\/blockquote>|<\/pre>)<\/p>/g, '$1')
+  html = html.replace(/<p class="md-p">(<ul|<ol|<blockquote|<pre|<hr|<div class="md-table-wrap")/g, '$1')
+  html = html.replace(/(<\/ul>|<\/ol>|<\/blockquote>|<\/pre>|<\/table><\/div>)(<br>)?<\/p>/g, '$1')
   // Remove <br> around block elements
   html = html.replace(/<br>\s*(<ul|<ol|<blockquote)/g, '$1')
   html = html.replace(/(<\/ul>|<\/ol>|<\/blockquote>)\s*<br>/g, '$1')
@@ -999,8 +1008,6 @@ watch(() => props.simulationId, (newId) => {
 .chain-badge.finalized { border-color: #2E7D32; color: #2E7D32; }
 .chain-badge.pending { border-style: dashed; color: #999; cursor: default; }
 .chain-badge:hover:not(.pending) { background: #000; color: #FFF; }
-.report-audit { margin: 18px 0 6px; }
-.report-audit.waiting { margin-top: 28px; width: min(720px, 92%); text-align: left; }
 .interaction-panel {
   height: 100%;
   display: flex;
@@ -1235,6 +1242,17 @@ watch(() => props.simulationId, (newId) => {
 .generated-content :deep(.md-li) {
   margin-bottom: 0.5em;
 }
+
+.generated-content :deep(.md-table-wrap),
+.chat-messages :deep(.md-table-wrap) { overflow-x: auto; margin: 1em 0; }
+.generated-content :deep(.md-table),
+.chat-messages :deep(.md-table) { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.generated-content :deep(.md-table th), .generated-content :deep(.md-table td),
+.chat-messages :deep(.md-table th), .chat-messages :deep(.md-table td) {
+  border-bottom: 1px solid #E5E7EB; padding: 6px 10px; text-align: left; vertical-align: top;
+}
+.generated-content :deep(.md-table th),
+.chat-messages :deep(.md-table th) { font-weight: 600; color: #111827; border-bottom: 2px solid #111827; }
 
 .generated-content :deep(.md-quote) {
   border-left: 3px solid #E5E7EB;

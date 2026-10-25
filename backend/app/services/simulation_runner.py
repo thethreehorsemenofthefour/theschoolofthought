@@ -4,6 +4,7 @@ Runs simulations in the background, records each Agent's actions, and supports r
 """
 
 import os
+import re
 import sys
 import json
 import time
@@ -14,7 +15,7 @@ import signal
 import atexit
 from typing import Dict, Any, List, Optional, Union
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from queue import Queue
 from mirofish_audit.runtime import validate_start
@@ -1163,6 +1164,166 @@ class SimulationRunner:
         
         return actions
     
+    # ---- run history: a restart archives the previous run instead of deleting it ----
+
+    RUN_HISTORY_DIR = "runs"
+    # What one run leaves in the simulation directory (moved, not copied)
+    RUN_FILES = ["run_state.json", "simulation.log", "stdout.log", "stderr.log",
+                 "twitter_simulation.db", "reddit_simulation.db"]
+    RUN_ACTION_LOGS = [os.path.join("twitter", "actions.jsonl"), os.path.join("reddit", "actions.jsonl"), "actions.jsonl"]
+
+    @staticmethod
+    def _utc(value: Optional[str]):
+        """run_state times are naive local time; audit times are UTC ISO strings."""
+        if not value:
+            return None
+        try:
+            stamp = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        return stamp.astimezone(timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+
+    @classmethod
+    def _audit_runs(cls, sim_dir: str) -> List[Dict[str, Any]]:
+        try:
+            from mirofish_audit.runtime import store_path
+            from mirofish_audit.store import AuditStore
+        except Exception:
+            return []
+        path = store_path(sim_dir)
+        if not path.exists():
+            return []
+        store = AuditStore(path)
+        try:
+            runs = []
+            for run in store.runs():
+                status = store.status(run["run_id"])
+                runs.append({"run_id": run["run_id"], "created_at": run.get("created_at"), "status": run.get("status"),
+                             "records": status.get("records", 0), "finalized_records": status.get("finalized_records", 0)})
+            return runs
+        finally:
+            if hasattr(store, "close"):
+                store.close()
+
+    @classmethod
+    def _audit_run_for(cls, sim_dir: str, started_at: Optional[str], ended_before: Optional[str] = None) -> Optional[str]:
+        """The audit run a MiroFish run produced: the first one created after it started."""
+        start = cls._utc(started_at)
+        if start is None:
+            return None
+        end = cls._utc(ended_before)
+        candidates = []
+        for run in cls._audit_runs(sim_dir):
+            created = cls._utc(run.get("created_at"))
+            if created and created >= start - timedelta(seconds=120) and (end is None or created < end):
+                candidates.append((created, run["run_id"]))
+        return min(candidates)[1] if candidates else None
+
+    @classmethod
+    def archive_current_run(cls, simulation_id: str) -> Dict[str, Any]:
+        """Move the current run's state, feed, databases and logs into runs/<id>/."""
+        import shutil
+
+        sim_dir = os.path.join(cls.RUN_STATE_DIR, simulation_id)
+        state_path = os.path.join(sim_dir, "run_state.json")
+        present = [p for p in cls.RUN_FILES + cls.RUN_ACTION_LOGS if os.path.exists(os.path.join(sim_dir, p))]
+        if not present:
+            return {"archived": None, "moved": []}
+        state = {}
+        if os.path.exists(state_path):
+            try:
+                with open(state_path, "r", encoding="utf-8") as f:
+                    state = json.load(f)
+            except (OSError, json.JSONDecodeError):
+                state = {}
+        started = state.get("started_at") or datetime.now().isoformat()
+        archive_id = re.sub(r"[^0-9A-Za-z]", "", started)[:15] or datetime.now().strftime("%Y%m%d%H%M%S")
+        target = os.path.join(sim_dir, cls.RUN_HISTORY_DIR, archive_id)
+        suffix = 1
+        while os.path.exists(target):
+            suffix += 1
+            target = os.path.join(sim_dir, cls.RUN_HISTORY_DIR, f"{archive_id}-{suffix}")
+        os.makedirs(target, exist_ok=True)
+        moved = []
+        for rel in present:
+            destination = os.path.join(target, rel)
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            shutil.move(os.path.join(sim_dir, rel), destination)
+            moved.append(rel)
+        meta = {
+            "archive_id": os.path.basename(target),
+            "started_at": state.get("started_at"),
+            "completed_at": state.get("completed_at") or state.get("updated_at"),
+            "runner_status": state.get("runner_status"),
+            "total_rounds": state.get("total_rounds"),
+            "current_round": state.get("current_round"),
+            "total_actions_count": (state.get("twitter_actions_count") or 0) + (state.get("reddit_actions_count") or 0),
+            "audit_run_id": cls._audit_run_for(sim_dir, state.get("started_at")),
+            "archived_at": datetime.now().isoformat(),
+        }
+        with open(os.path.join(target, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+        logger.info(f"Archived run {meta['archive_id']} of {simulation_id}: {moved}")
+        return {"archived": meta["archive_id"], "moved": moved}
+
+    @classmethod
+    def list_runs(cls, simulation_id: str) -> List[Dict[str, Any]]:
+        """Every run of a simulation, newest first: the current one, archived ones (feed kept),
+        and older runs that only left an audit trail (from before runs were archived)."""
+        sim_dir = os.path.join(cls.RUN_STATE_DIR, simulation_id)
+        runs, linked = [], set()
+        state = cls.get_run_state(simulation_id)
+        if state and state.started_at:
+            audit_id = cls._audit_run_for(sim_dir, state.started_at)
+            runs.append({"id": "current", "kind": "current", "started_at": state.started_at,
+                         "completed_at": state.completed_at, "runner_status": state.runner_status.value,
+                         "total_rounds": state.total_rounds, "current_round": state.current_round,
+                         "total_actions_count": state.twitter_actions_count + state.reddit_actions_count,
+                         "audit_run_id": audit_id, "has_feed": True})
+            if audit_id:
+                linked.add(audit_id)
+        history = os.path.join(sim_dir, cls.RUN_HISTORY_DIR)
+        if os.path.isdir(history):
+            for name in os.listdir(history):
+                meta_path = os.path.join(history, name, "meta.json")
+                if not os.path.exists(meta_path):
+                    continue
+                try:
+                    with open(meta_path, "r", encoding="utf-8") as f:
+                        meta = json.load(f)
+                except (OSError, json.JSONDecodeError):
+                    continue
+                runs.append({**meta, "id": meta.get("archive_id", name), "kind": "archived", "has_feed": True})
+                if meta.get("audit_run_id"):
+                    linked.add(meta["audit_run_id"])
+        audit_runs = {r["run_id"]: r for r in cls._audit_runs(sim_dir)}
+        for run in runs:
+            audit = audit_runs.get(run.get("audit_run_id"))
+            if audit:
+                run["audit"] = audit
+        for run_id, audit in audit_runs.items():
+            if run_id not in linked:
+                runs.append({"id": f"audit-{run_id[:8]}", "kind": "audit_only", "started_at": audit.get("created_at"),
+                             "runner_status": audit.get("status"), "audit_run_id": run_id, "audit": audit,
+                             "has_feed": False})
+        runs.sort(key=lambda r: (r["kind"] != "current", -(cls._utc(r.get("started_at")) or datetime.min.replace(tzinfo=timezone.utc)).timestamp()))
+        return runs
+
+    @classmethod
+    def get_archived_actions(cls, simulation_id: str, archive_id: str) -> List[AgentAction]:
+        if not re.fullmatch(r"[0-9A-Za-z-]{1,40}", archive_id or ""):
+            raise ValueError("Unknown run")
+        base = os.path.join(cls.RUN_STATE_DIR, simulation_id, cls.RUN_HISTORY_DIR, archive_id)
+        if not os.path.isdir(base):
+            raise ValueError("Unknown run")
+        actions = []
+        for platform in ("twitter", "reddit"):
+            actions.extend(cls._read_actions_from_file(os.path.join(base, platform, "actions.jsonl"), default_platform=platform))
+        if not actions:
+            actions = cls._read_actions_from_file(os.path.join(base, "actions.jsonl"))
+        actions.sort(key=lambda x: x.timestamp, reverse=True)
+        return actions
+
     @classmethod
     def get_all_actions(
         cls,
@@ -1404,7 +1565,17 @@ class SimulationRunner:
         
         cleaned_files = []
         errors = []
-        
+
+        # Keep the previous run: move its state, feed, databases and logs to runs/<id>/.
+        # Whatever is left afterwards is deleted below, as before.
+        archived = None
+        try:
+            archive = cls.archive_current_run(simulation_id)
+            archived = archive["archived"]
+            cleaned_files.extend(f"archived {path}" for path in archive["moved"])
+        except Exception as e:
+            errors.append(f"Failed to archive the previous run: {str(e)}")
+
         # Files to delete (including database files)
         files_to_delete = [
             "run_state.json",
@@ -1445,10 +1616,11 @@ class SimulationRunner:
         if simulation_id in cls._run_states:
             del cls._run_states[simulation_id]
         
-        logger.info(f"Simulation log cleanup done: {simulation_id}, deleted files: {cleaned_files}")
-        
+        logger.info(f"Simulation log cleanup done: {simulation_id}, archived as {archived}, files: {cleaned_files}")
+
         return {
             "success": len(errors) == 0,
+            "archived_run": archived,
             "cleaned_files": cleaned_files,
             "errors": errors if errors else None
         }

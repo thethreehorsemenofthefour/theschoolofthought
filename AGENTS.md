@@ -54,32 +54,82 @@ seed brief ─▶ Step 1  ontology + graph (Graphiti on Neo4j, or Zep Cloud)
 | Simulation config generation | `backend/app/services/simulation_config_generator.py` |
 | Simulation runners (subprocesses) | `backend/scripts/run_*_simulation.py`, helpers `active_hours.py`, `agent_memory.py` |
 | Audit core | `backend/mirofish_audit/` (`capture`, `records`, `store`, `runtime`, `merkle`, `annotator`, `solana`, `cli`) |
-| Audit read API for the UI | `mirofish_audit/dashboard.py` + `flask_api.py` → `/api/audit/<sim>/{chain,chain/full,decisions,blocks,events,graph,verify}` |
+| Audit read API for the UI | `mirofish_audit/dashboard.py` + `flask_api.py` → `/api/audit/<sim>/{chain,chain/full,decisions,blocks,events,graph,tx/<signature>,verify}` |
 | Team's separate testing app (not the MiroFish UI) | `mirofish_audit/testing_app.py`, `test_ui/`, `local_model.py`, `local_solana.py` |
 | Frontend (Vue 3 + Vite) | `frontend/src/views/*` (one per step), `components/Step*.vue`, `GraphPanel.vue` |
 | Chain UI inside MiroFish | `frontend/src/composables/auditTrail.js`, `components/chain/*` |
+| Step 4 report | `backend/app/services/report_agent.py`; decision questions use `services/decision_report.py` (rules, model, evidence, limits) |
+| Reasoning check (CoT vs. activations) | `experiments/cot_vs_interp/` (own venv with GPU PyTorch), page `views/ReasoningCheckView.vue`, API `/api/audit/<sim>/reasoning-check` |
 | Locale strings | `locales/en.json` (English only; the zh locale was removed) |
 
-### Chain UI pieces
+### Chain UI: one run, one focus, one inspector
 
-- `auditTrail.js` provides one shared, polled copy of a simulation's decisions
-  (`/decisions`) and chain (`/chain`). It also matches feed actions to decisions,
-  and owns the global slide-over state (`openAudit(sim, view)`).
-- `AuditDrawer.vue` is mounted once in `App.vue`. It has four views:
-  - `record`: why the agent acted, observer tags, outcome, block, proof, transaction, Verify
-  - `block`: the block's records and Merkle tree
-  - `agent`: stance by round, assumptions relied on, the decision chain
-  - `chain`: `FullChain.vue`, the whole run drawn as linked blocks, each with its
-    own `BlockTree` Merkle tree. It can follow one agent.
-- Entry points:
-  - feed cards and agent names (Step 3)
-  - graph nodes (`GraphPanel`, matched by entity uuid)
-  - the chain strip and header chain link
-  - the Step 2 run bar and profile modal
-  - the project page list and History modal
-  - the report and chat audit summary
-  - interview answer badges
+Everything chain-related in the MiroFish screens hangs off shared state in
+`composables/auditTrail.js`:
+
+- **Run.** Which run is shown. `GET /api/simulation/<sim>/runs` lists three kinds:
+  - the current run
+  - archived runs (a restart moves the run's files to `runs/<id>/` instead of
+    deleting them)
+  - older audit-only runs, whose feeds were deleted before archiving existed
+
+  Each run links to its audit run (`audit_run_id`). The selection is kept in the
+  URL as `?run=<id>`.
+- **Trail.** The selected run's decisions (`/decisions`) and chain with Merkle
+  leaves (`/chain/full`). It's polled once per page, however many components read it.
+- **Focus.** `{ agentId, batchId, eventId }`: an agent, a block (round) and/or a
+  record. Every component reads and writes it:
+  - the feed filters to the focused agent and round, and highlights the record
+  - graph nodes of agents set the agent focus, and the focused node gets an orange ring
+  - the run bar's blocks set the block focus and outline the focused agent's blocks
+  - the inspector follows the focus
+- **Inspector** (`Inspector.vue`, docked right; the page narrows beside it). It
+  shows the most specific thing focused, with a breadcrumb to widen the focus:
+  - **run overview:** question, stance by round, who leans which way,
+    assumptions, `FullChain` (every block with its `BlockTree` Merkle tree)
+  - **agent:** graph profile, stance by round, assumptions, its records lit up on the chain
+  - **block:** Merkle tree and records
+  - **record:** stated reasons, observer tags, proof, transaction, Verify
+  - **transaction** (`TxDetail.vue`, focus `tx`): the anchoring transaction
+    read from the validator by `GET /api/audit/<sim>/tx/<signature>`. It shows
+    the decoded memo, the block it anchors and the checks. Any other focus
+    change closes it. The same panel is the standalone page
+    `/tx/<signature>?sim=<id>`.
+
+**Influence** comes from explicit targets only, never inferred: the post, comment
+or agent a decision acted on. `influence_of` in `dashboard.py` returns it in
+`/decisions`:
+- **edges:** author → reacting agent, weighted comment/quote 3, repost 2,
+  like/follow/mute 1
+- **reactions:** decision → the decisions that reacted to what it created, used
+  for cascade trees (replies to one's own post are excluded)
+- **agents:** per-agent decision counts, used for dependence = reactions ÷ the
+  reacting agent's decisions
+
+In the graph panel:
+- influence arrows are black, and their **opacity** is the strength (steep
+  curve: only the strongest read as solid). Don't reintroduce colour for
+  strength; orange is reserved for the focused agent's ring.
+- grey fact lines stay faint (more sources, slightly darker)
+- "Links: Strongest / Strong / All" picks what's shown (default Strong: agents
+  that reacted to each other more than once, facts with 2+ sources) and reports
+  "N of M" counts. There's no raw-weight slider. Edge labels start off.
+- focusing an agent keeps its links and fades the other influence links
+- clicking an arrow shows its breakdown, the dependence percentage and the reactions
+
+`InfluenceTree.vue` draws who a decision affected in three places:
+- the overview ("Who was affected most": the top 3 root decisions)
+- each record ("Who it affected")
+- each agent, alongside its "Depended on / Influenced" lists
+
+Components:
+- `RunBar.vue` is the one bar under the header on Step 2, 3, 4 and 5. It has the
+  run switcher, the block strip and the focus chips.
+- `FullChain.vue`, `BlockTree.vue`, `StanceBars.vue` and `StanceMeter.vue` draw
+  the chain and stance.
+- `ProjectSimulations.vue` lists a project's simulations and how many runs each keeps.
 - The standalone dashboard `/chain/:sim` still exists. It accepts `?event=` and `?block=`.
+- Old calls of the form `openAudit(sim, { type })` still work; they set the focus.
 
 ## Running everything locally (what the demo uses)
 
@@ -141,6 +191,19 @@ Hardware assumption: one 8 GB GPU. Models are served by Ollama.
 
 ## Pitfalls we hit
 
+- **The free-form report argued for a conclusion it picked first.** It chose
+  "wait a quarter" while planning, invented quotes, and contradicted the run's
+  own stance data. Decision questions now get `decision_report.py`, where:
+  - the numbers are computed in code
+  - inputs from the brief must be quote-checked
+  - nothing is recommended from placeholder economics
+  - agent approval never feeds the verdict
+  - quotes are verbatim posts with record ids
+- **A restart used to delete the previous run.** It now archives it to `runs/<id>/`
+  (`SimulationRunner.archive_current_run`). Runs from before that change survive
+  only as audit trails. The run page rebuilds their feed from the decisions.
+- **Scroll anchoring dragged the inspector to the bottom** as the chain loaded
+  below short content. `.body` sets `overflow-anchor: none`.
 - **The run page used to force-restart on load.** `/simulation/:id/start` now shows
   the existing run. Step 2 asks for a fresh run with `?restart=1`, and Restart
   keeps the previous round count. Hot-reloading `Step3Simulation.vue` while the
@@ -159,3 +222,7 @@ Hardware assumption: one 8 GB GPU. Models are served by Ollama.
   Chinese paragraph. Malformed names are shown as `RELATES_TO`.
 - **The backend venv launcher can leave a child process holding port 5001.** Kill
   it before restarting.
+- **Solana Explorer can't open local transactions.** explorer.solana.com is a
+  public site, and browsers block it from calling `http://127.0.0.1:8899`. So
+  `explorer_url` returns `None` for local or private RPCs, and every transaction
+  link opens MiroFish's own view. Don't add Explorer links back for localhost.

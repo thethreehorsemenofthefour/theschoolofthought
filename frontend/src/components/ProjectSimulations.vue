@@ -5,6 +5,7 @@
       <div v-for="s in items" :key="s.simulation_id" class="row">
         <span class="id mono" :title="s.simulation_id">{{ s.simulation_id }}</span>
         <span class="state"><i class="dot" :class="tone(s)"></i>{{ s.runner_status || s.status }}<template v-if="s.total_rounds"> · R{{ s.current_round || 0 }}/{{ s.total_rounds }}</template></span>
+        <span v-if="runCounts[s.simulation_id] > 1" class="runs" title="Earlier runs are kept; pick one from the run bar on the run page">{{ runCounts[s.simulation_id] }} runs kept</span>
         <button v-if="chains[s.simulation_id]?.blocks?.length" type="button" class="chain mono" title="Open the latest block"
                 @click="openLatest(s.simulation_id)">
           ⛓ {{ chains[s.simulation_id].blocks.length }} blocks · {{ chains[s.simulation_id].run.finalized_records }}/{{ chains[s.simulation_id].run.records }} on Solana
@@ -25,7 +26,7 @@
 <script setup>
 import { onMounted, reactive, ref, watch } from 'vue'
 import { getSimulationHistory } from '../api/simulation'
-import { peekChain } from '../api/audit'
+import { peekChain, peekRuns } from '../api/audit'
 import { openAudit } from '../composables/auditTrail'
 
 // Existing simulations of a project, with their run and Solana audit status, so a
@@ -34,6 +35,7 @@ const props = defineProps({ projectId: { type: String, default: null } })
 const emit = defineEmits(['latest'])
 const items = ref([])
 const chains = reactive({})
+const runCounts = reactive({})
 
 const hasRun = s => s.runner_status && s.runner_status !== 'idle'
 const tone = s => ['running', 'starting', 'stopping'].includes(s.runner_status) ? 'live' : s.runner_status === 'failed' ? 'bad' : hasRun(s) ? 'done' : 'idle'
@@ -44,7 +46,10 @@ async function load () {
     const res = await getSimulationHistory(50)
     items.value = (res.data || []).filter(s => s.project_id === props.projectId)
     if (items.value.length) emit('latest', items.value[0].simulation_id)
-    await Promise.all(items.value.map(async s => { chains[s.simulation_id] = await peekChain(s.simulation_id) }))
+    await Promise.all(items.value.map(async s => {
+      chains[s.simulation_id] = await peekChain(s.simulation_id)
+      runCounts[s.simulation_id] = (await peekRuns(s.simulation_id))?.length || 0
+    }))
   } catch (e) { items.value = [] }
 }
 function openLatest (simulationId) {
@@ -64,6 +69,7 @@ watch(() => props.projectId, load)
 .mono { font-family: 'JetBrains Mono', monospace; }
 .id { font-weight: 700; }
 .state { display: inline-flex; align-items: center; gap: 6px; color: #444; }
+.runs { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #666; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #BDBDBD; }
 .dot.done { background: #4CAF50; }
 .dot.live { background: #FF5722; }

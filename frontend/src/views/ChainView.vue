@@ -49,6 +49,7 @@
         <div class="tile signer">
           <span class="k">Signer</span>
           <a v-if="chain.signer_url && chain.run.signer !== 'none'" :href="chain.signer_url" target="_blank" rel="noopener">{{ short(chain.run.signer) }} ↗</a>
+          <code v-else-if="chain.run.signer && chain.run.signer !== 'none'" class="v signer-key" :title="chain.run.signer">{{ short(chain.run.signer) }}</code>
           <span v-else class="v muted">not published</span>
         </div>
       </section>
@@ -94,7 +95,7 @@
               <div class="hash"><span>root</span><code>{{ short(b.root || b.batch_id) }}</code></div>
               <div class="hash">
                 <span>tx</span>
-                <a v-if="b.transactions.length" :href="b.transactions[0].url" target="_blank" rel="noopener" @click.stop>{{ short(b.transactions[0].signature) }} ↗</a>
+                <router-link v-if="b.transactions.length" :to="txRoute(b.transactions[0].signature)" @click.stop>{{ short(b.transactions[0].signature) }} →</router-link>
                 <code v-else class="muted">not sent</code>
               </div>
               <div class="state"><i class="dot" :class="blockState(b)"></i>{{ blockStateText(b) }}</div>
@@ -213,7 +214,7 @@
             <div v-if="verifyResult" class="result" :class="verifyResult.status">
               <strong>{{ resultTitle(verifyResult) }}</strong>
               <span v-if="verifyResult.reason">{{ verifyResult.reason }}</span>
-              <a v-for="sig in verifyResult.signatures || []" :key="sig" :href="txUrl(sig)" target="_blank" rel="noopener">{{ short(sig) }} ↗</a>
+              <router-link v-for="sig in verifyResult.signatures || []" :key="sig" :to="txRoute(sig)">{{ short(sig) }} →</router-link>
             </div>
           </div>
 
@@ -537,10 +538,8 @@ function resultTitle (r) {
     unavailable: "Couldn't check", not_found: 'Not found'
   }[r.status] || r.status
 }
-function txUrl (signature) {
-  const block = chain.value?.blocks.find(b => b.transactions.some(t => t.signature === signature))
-  return block?.transactions.find(t => t.signature === signature)?.url || '#'
-}
+// Transactions open in MiroFish's own view: the public Explorer cannot read a local validator
+const txRoute = signature => ({ name: 'Transaction', params: { signature }, query: { sim: simulationId.value } })
 </script>
 
 <style scoped>
@@ -580,6 +579,7 @@ select { border: 1px solid #000; background: #FFF; padding: 6px 8px; font-size: 
 .tile .v { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
 .tile .v small { font-size: 12px; color: #999; font-weight: 400; }
 .tile a { font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #000; }
+.tile .signer-key { font-size: 13px; font-weight: 500; }
 .meter { height: 4px; background: #EEE; display: block; }
 .meter span { display: block; height: 100%; background: #4CAF50; }
 .muted { color: #999; }

@@ -10,7 +10,7 @@
     </g>
     <g class="leaves">
       <rect v-for="(l, i) in placed" :key="l.id" :x="l.x - leafSize / 2" :y="leafY - leafSize / 2" :width="leafSize" :height="leafSize"
-            :class="[kindClass(l.kind), { hot: l.hot, dim: dimOthers && !l.hot }]" @click.stop="$emit('select', l.id)">
+            :class="[kindClass(l.kind), { hot: l.hot, dim: dimOthers && !l.hot && l.id !== selectedId, sel: l.id === selectedId }]" @click.stop="$emit('select', l.id)">
         <title>{{ leafTitle(l) }}</title>
       </rect>
     </g>
@@ -27,7 +27,8 @@ const props = defineProps({
   isHot: { type: Function, default: () => false },
   dimOthers: Boolean,
   agentName: { type: Function, default: id => `agent ${id}` },
-  width: { type: Number, default: 640 }
+  width: { type: Number, default: 640 },
+  selectedId: { type: String, default: null }
 })
 defineEmits(['select'])
 
@@ -108,6 +109,7 @@ function leafTitle (l) {
 .leaves rect:hover { transform: scale(1.5); stroke: #000; }
 .leaves rect.dim { opacity: .18; }
 .leaves rect.hot { stroke: #000; stroke-width: 2; }
+.leaves rect.sel { stroke: #FF5722; stroke-width: 3; transform: scale(1.6); }
 .k-decision { fill: #000; }
 .k-outcome { fill: #9E9E9E; }
 .k-annotation { fill: #FF5722; }

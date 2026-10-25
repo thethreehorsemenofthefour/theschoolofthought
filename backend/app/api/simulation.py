@@ -2022,6 +2022,34 @@ def get_run_status_detail(simulation_id: str):
         }), 500
 
 
+@simulation_bp.route('/<simulation_id>/runs', methods=['GET'])
+def list_simulation_runs(simulation_id: str):
+    """Every run of a simulation, newest first.
+
+    kind: "current" (live files), "archived" (moved to runs/<id>/ on restart, feed kept)
+    or "audit_only" (an older run whose feed was deleted; its audit chain remains).
+    Each run carries audit_run_id so its Solana chain can be opened.
+    """
+    try:
+        return jsonify({"success": True, "data": SimulationRunner.list_runs(simulation_id)})
+    except Exception as e:
+        logger.error(f"Failed to list runs: {str(e)}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@simulation_bp.route('/<simulation_id>/runs/<run_id>/actions', methods=['GET'])
+def get_archived_run_actions(simulation_id: str, run_id: str):
+    """An archived run's feed, in the same shape as run-status/detail's all_actions."""
+    try:
+        actions = SimulationRunner.get_archived_actions(simulation_id, run_id)
+        return jsonify({"success": True, "data": {"all_actions": [a.to_dict() for a in actions]}})
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 404
+    except Exception as e:
+        logger.error(f"Failed to read archived run: {str(e)}")
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
 @simulation_bp.route('/<simulation_id>/actions', methods=['GET'])
 def get_simulation_actions(simulation_id: str):
     """

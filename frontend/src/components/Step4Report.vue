@@ -8,12 +8,11 @@
           <!-- Report Header -->
           <div class="report-header-block">
             <div class="report-meta">
-              <span class="report-tag">Prediction Report</span>
+              <span class="report-tag">{{ reportOutline.title?.startsWith('Decision analysis') ? 'Decision Analysis' : 'Prediction Report' }}</span>
               <span class="report-id">ID: {{ reportId || 'REF-2024-X92' }}</span>
             </div>
             <h1 class="main-title">{{ reportOutline.title }}</h1>
             <p class="sub-title">{{ reportOutline.summary }}</p>
-            <AuditSummary v-if="simulationId" class="report-audit" :simulation-id="simulationId" />
             <div class="header-divider"></div>
           </div>
 
@@ -74,7 +73,6 @@
             <div class="waiting-ring"></div>
           </div>
           <span class="waiting-text">Waiting for Report Agent...</span>
-          <AuditSummary v-if="simulationId" class="report-audit waiting" :simulation-id="simulationId" />
         </div>
       </div>
 
@@ -395,7 +393,6 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, h, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import AuditSummary from './chain/AuditSummary.vue'
 import { getAgentLog, getConsoleLog } from '../api/report'
 
 const router = useRouter()
@@ -1885,6 +1882,21 @@ const renderMarkdown = (content) => {
   // Strip the leading H2 (## xxx); the section title is already shown outside
   let processedContent = content.replace(/^##\s+.+\n+/, '')
   
+  // Escape HTML: section text includes agents' posts. A '>' that starts a line stays,
+  // because it marks a quote.
+  processedContent = processedContent
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, (m, offset, str) => (offset === 0 || str[offset - 1] === '\n' ? '>' : '&gt;'))
+
+  // Tables: a header row, a |---| separator, then rows (kept on one line so <br> does not split them)
+  processedContent = processedContent.replace(/^(\|.*\|)\n\|[\s:|-]+\|\n((?:\|.*\|(?:\n|$))+)/gm, (m, head, body) => {
+    const cells = row => row.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim())
+    const th = cells(head).map(c => `<th>${c}</th>`).join('')
+    const trs = body.trim().split('\n').map(r => `<tr>${cells(r).map(c => `<td>${c}</td>`).join('')}</tr>`).join('')
+    return `<div class="md-table-wrap"><table class="md-table"><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table></div>\n`
+  })
+
   // Code blocks
   let html = processedContent.replace(/```(\w*)\n([\s\S]*?)```/g, '<pre class="code-block"><code>$2</code></pre>')
   
@@ -1943,8 +1955,8 @@ const renderMarkdown = (content) => {
   html = html.replace(/<p class="md-p"><\/p>/g, '')
   html = html.replace(/<p class="md-p">(<h[2-5])/g, '$1')
   html = html.replace(/(<\/h[2-5]>)<\/p>/g, '$1')
-  html = html.replace(/<p class="md-p">(<ul|<ol|<blockquote|<pre|<hr)/g, '$1')
-  html = html.replace(/(<\/ul>|<\/ol>|<\/blockquote>|<\/pre>)<\/p>/g, '$1')
+  html = html.replace(/<p class="md-p">(<ul|<ol|<blockquote|<pre|<hr|<div class="md-table-wrap")/g, '$1')
+  html = html.replace(/(<\/ul>|<\/ol>|<\/blockquote>|<\/pre>|<\/table><\/div>)(<br>)?<\/p>/g, '$1')
   // Remove <br> around block elements
   html = html.replace(/<br>\s*(<ul|<ol|<blockquote)/g, '$1')
   html = html.replace(/(<\/ul>|<\/ol>|<\/blockquote>)\s*<br>/g, '$1')
@@ -2216,8 +2228,6 @@ watch(() => props.reportId, (newId) => {
 </script>
 
 <style scoped>
-.report-audit { margin: 18px 0 6px; }
-.report-audit.waiting { margin-top: 28px; width: min(720px, 92%); text-align: left; }
 .report-panel {
   height: 100%;
   display: flex;
@@ -2543,6 +2553,32 @@ watch(() => props.reportId, (newId) => {
   color: #6B7280;
   font-style: italic;
   font-family: 'Times New Roman', Times, serif;
+}
+
+.generated-content :deep(.md-table-wrap) {
+  overflow-x: auto;
+  margin: 1em 0;
+}
+
+.generated-content :deep(.md-table) {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.generated-content :deep(.md-table th),
+.generated-content :deep(.md-table td) {
+  border-bottom: 1px solid #E5E7EB;
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.generated-content :deep(.md-table th) {
+  font-weight: 600;
+  color: #111827;
+  border-bottom: 2px solid #111827;
 }
 
 .generated-content :deep(.code-block) {
