@@ -1041,6 +1041,33 @@ Five variations were built at `/1` to `/5` (`views/landing/`, shared logic in
 - Gone from the landing: the lede, examples, field labels and helper lines, the keyboard
   hint, the "Upload it instead" dropdown and the "How it works" rail on the first screen.
 
+The demo page follows: the same fish stream (the corner swarm component is deleted),
+chapters snap on scroll (`scroll-snap-type: y proximity` while the page is mounted) and
+Enter moves to the next chapter (Shift+Enter back). Chapter 08 now sets the measured
+reasoning check beside the GitOfThoughts paper's numbers (arXiv 2606.14470: memory stores
+within noise of none on new problems, gains only for near-identical problems, majority
+vote the one reliable gain, contradictions surfacing as merge conflicts) and the problems
+we hit in our own runs with their fixes.
+
+Chain UI fixes from the same pass:
+- The inspector's question wraps in full (the three-line clamp left a sliver of a fourth
+  line) and the breadcrumb row wraps instead of clipping.
+- The elbow arrow before the reach number in "Most affected" / "Affected" is gone.
+- `GraphPanel.vue` never lays out at zero width: it measures the container, keeps a pending
+  render until the pane has a size, and a `ResizeObserver` refits the svg, zoom extent and
+  centre forces when the split handle or the inspector changes the width. Before, the
+  report page's default workbench mode and an inspector opened early left a blank graph.
+- Clicking the graph background (not a node, a visible link or a label; a pan does not
+  count) closes the detail panel and clears the focus without opening the inspector.
+- The graph zooms to fit its nodes: 200 ticks are run before the first paint, the view is
+  fitted (never past 1:1), fitted again with a short animation when the forces rest, and
+  on every pane refit, until the user zooms, pans or drags a node.
+
+Fixed in the same pass: the graph build failed with "wait_progress_callback() takes 2
+positional arguments but 3 were given" whenever the local Graphiti batch reported the
+chunk being read. Both callbacks in `api/graph.py` now take `detail=None` and store it as
+the task's `progress_detail`, which Step 1 shows as the live chunk line.
+
 ## File inventory relative to the baseline
 
 | Changed original files | Change |

@@ -542,7 +542,8 @@ function recordLine (r) {
 .resize:focus-visible { outline: none; }
 
 .bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); min-height: 46px; }
-.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow: hidden; }
+/* crumbs wrap onto a second line rather than being cut off at the panel's edge */
+.crumbs { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 2px; }
 .crumb { border: none; background: none; padding: 3px 4px; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; border-radius: 4px; }
 .crumb:hover { color: var(--ink); background: #F4F4F4; }
 .crumb.on { color: var(--ink); font-weight: 600; cursor: default; background: none; }
@@ -656,8 +657,8 @@ h5 { font-size: 11px; color: var(--muted); font-weight: 600; margin: 2px 0 0; }
 .chain-stat.s-none .v { color: var(--ink); }
 .meter { display: block; height: 3px; margin-top: 4px; background: rgba(22, 22, 22, .08); border-radius: 2px; overflow: hidden; }
 .meter i { display: block; height: 100%; background: var(--s); }
-.question { font-size: 14px; font-weight: 600; line-height: 1.4; margin: 0; padding: 10px 12px; background: #FAFAFA; border-radius: 8px;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+/* the question wraps in full: a line clamp showed a sliver of the next line inside the padding */
+.question { font-size: 14px; font-weight: 600; line-height: 1.4; margin: 0; padding: 10px 12px; background: #FAFAFA; border-radius: 8px; overflow-wrap: anywhere; }
 .profile { font-size: 12.5px; line-height: 1.55; color: #333; margin: 0; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
 .type-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .agents { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); column-gap: 14px; }

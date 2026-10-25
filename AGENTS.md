@@ -74,7 +74,7 @@ seed brief ─▶ Step 1  ontology + graph (Graphiti on Neo4j, or Zep Cloud)
 | Resizable split on step pages | `frontend/src/composables/splitPane.js` (+ `.split-handle` styles in `App.vue`) |
 | Icons | `@phosphor-icons/vue` only; no unicode glyphs or emoji as icons |
 | Chain state colours | finalized green `#2F7D4F`, sent amber `#B7791F`, failed red `#B42318`, not on chain grey; shown as colour (left border or dot), not ticks or text tags |
-| Demo (scripted "Is 4 a good private key?" run) | `frontend/src/views/DemoView.vue`, `src/demo/keyDemo.js` (script), `src/demo/chainMath.js` (browser SHA-256 Merkle rules matching `merkle.py`, secp256k1) |
+| Demo (scripted "Is 4 a good private key?" run) | `frontend/src/views/DemoView.vue`, `src/demo/keyDemo.js` (script), `src/demo/chainMath.js` (browser SHA-256 Merkle rules matching `merkle.py`, secp256k1); chapters snap on scroll and Enter moves to the next one; chapter 08 adds the GitOfThoughts numbers (arXiv 2606.14470) and the run problems we fixed; same fish stream as the landing |
 
 ### Chain UI: one run, one focus, one inspector
 
@@ -274,6 +274,10 @@ Hardware assumption: one 8 GB GPU. Models are served by Ollama.
   process is kept alive for interviews. It now needs only every world's last round.
 - **Research prompts carry today's date.** Without it, models plan timelines in their
   training year.
+- **Graph build progress callbacks take a third argument.** `_wait_for_batch` passes
+  `{"current": ...}` (the chunk being read, for Step 1's live line) when the local Graphiti
+  batch reports one. Every callback handed to `graph_builder` must accept
+  `(msg, ratio, detail=None)`; a two-argument callback fails the build with a TypeError.
 
 - **The free-form report argued for a conclusion it picked first.** It chose
   "wait a quarter" while planning, invented quotes, and contradicted the run's
@@ -288,6 +292,12 @@ Hardware assumption: one 8 GB GPU. Models are served by Ollama.
   only as audit trails. The run page rebuilds their feed from the decisions.
 - **Scroll anchoring dragged the inspector to the bottom** as the chain loaded
   below short content. `.body` sets `overflow-anchor: none`.
+- **The graph laid out at zero width** when its pane had no size yet (report page in
+  workbench mode, inspector opened before the data). `GraphPanel.vue` measures first, keeps
+  the render pending until the pane has a size, and refits through a `ResizeObserver`.
+  Don't go back to reading `clientWidth` once at init.
+- **Clicking the graph background clears the focus** (`setFocus` with nulls and
+  `open: false`); a pan is not a click (`clickDistance(4)`, `event.defaultPrevented`).
 - **The run page used to force-restart on load.** `/simulation/:id/start` now shows
   the existing run. Step 2 asks for a fresh run with `?restart=1`, and Restart
   keeps the previous round count. Hot-reloading `Step3Simulation.vue` while the

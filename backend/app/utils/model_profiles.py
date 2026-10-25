@@ -47,16 +47,16 @@ def profiles() -> dict:
     return {
         # Each component keeps the model its own setting names (.env), Gemini by default
         "gemini": {
-            "label": "Gemini",
-            "description": "Gemini 3.1 Flash Lite with thinking off; each part uses the model set in .env.",
+            "label": "OpenRouter",
+            "description": "OpenrouterFree Tier.",
             "roles": {"orchestrator": [main, None], "structured": [main, None], "agents": [main, None],
                       "text": [main, None], "summarizer": [main, None],
                       "annotator": [_model("ANNOTATOR_MODEL_NAME", main), None],
                       "knowledge_graph": [_model("GRAPHITI_LLM_MODEL", main), None]},
         },
         "better": {
-            "label": "Better models",
-            "description": "GPT-5.6 Luna with hosted web search; reasoning effort set per role.",
+            "label": "Gemini",
+            "description": "Gemini 3.1 Flash Lite with thinking off; each part uses the model set in .env.",
             "roles": {"orchestrator": [better, "high"], "structured": [better, "medium"], "summarizer": [better, "medium"],
                       "agents": [better, "low"], "annotator": [better, "low"], "text": [better, "low"],
                       "knowledge_graph": [better, "low"]},

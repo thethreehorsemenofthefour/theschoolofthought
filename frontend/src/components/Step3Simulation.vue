@@ -5,7 +5,6 @@
       <div class="status-group">
         <div class="run-status" :class="{ active: runStatus.twitter_running || runStatus.reddit_running, completed: runStatus.twitter_completed && runStatus.reddit_completed }">
           <span class="rs-item"><span class="rs-k">Round</span><span class="rs-v mono">{{ currentRound }}<span class="stat-total">/{{ runStatus.total_rounds || maxRounds || '-' }}</span></span></span>
-          <span class="rs-item"><span class="rs-k">Simulated</span><span class="rs-v mono">{{ twitterElapsedTime }}</span></span>
           <span class="rs-item"><span class="rs-k">Actions</span><span class="rs-v mono">{{ (runStatus.twitter_actions_count || 0) + (runStatus.reddit_actions_count || 0) }}</span></span>
         </div>
       </div>

@@ -1,5 +1,6 @@
 <template>
   <div class="demo">
+    <FishStream />
     <header class="topbar">
       <router-link to="/" class="brand-link" aria-label="School of Thought home"><BrandMark /></router-link>
       <nav class="top-actions" aria-label="Site">
@@ -283,6 +284,35 @@
               Open the full reasoning check <PhArrowRight :size="14" />
             </router-link>
           </p>
+
+          <div class="rc-more">
+            <div class="reveal" style="--i: 6">
+              <p class="block-title">What the research says</p>
+              <ul class="rc-list">
+                <li><span class="n">−0.8 to +1.6 pp</span><span>a file, git or vector memory against none (66.6%) on 500 new problems; every interval crosses zero</span></li>
+                <li><span class="n">+12.0 pp</span><span>only when the stored problem was identical (+13.5 pp for a paraphrase); at method-level similarity, −4.1 pp</span></li>
+                <li><span class="n">+28.5 pp</span><span>identical problems for a model 4.5× larger, and −3.6 pp on similar methods: better at spotting copies, not at reusing a method</span></li>
+                <li><span class="n">+3.4 pp</span><span>five answers and a majority vote (70.0% vs 66.6%), the only change whose interval excludes zero</span></li>
+                <li><span class="n">5 of 5</span><span>contradictory lessons surfaced as git merge conflicts; plain concatenation kept all five silently</span></li>
+                <li><span class="n">15 ms / 48 ms</span><span>git write and read per lesson, against 0.5 ms and 0 ms for a file: the price of history and diffs</span></li>
+              </ul>
+              <p class="rc-src">
+                Memory did not make the models right; it made their history checkable, diffable and mergeable.
+                <a href="https://arxiv.org/abs/2606.14470" target="_blank" rel="noopener">GitOfThoughts, arXiv:2606.14470 <PhArrowUpRight :size="12" /></a>
+              </p>
+            </div>
+            <div class="reveal" style="--i: 7">
+              <p class="block-title">What we ran into</p>
+              <ul class="rc-issues">
+                <li><span class="p">Agents agreed with each other within a few rounds.</span><span class="f">Each agent now carries a position, red lines and the one thing that would change its mind; its turn card repeats them and flags drift.</span></li>
+                <li><span class="p">The same post again, and likes on their own posts.</span><span class="f">Refused, and each refusal is on chain as a failed outcome.</span></li>
+                <li><span class="p">Hedged decisions tagged 0.0 across the board.</span><span class="f">The tagger scores the whole range, and only text decisions.</span></li>
+                <li><span class="p">168 hourly rounds, most of them empty.</span><span class="f">Capped at 25; hours with no one awake are skipped.</span></li>
+                <li><span class="p">Statements pinned on the wrong account.</span><span class="f">The turn card names who said what.</span></li>
+                <li><span class="p">The report argued for a conclusion it picked first.</span><span class="f">Every number is computed from the records; quotes are verbatim, with record ids.</span></li>
+              </ul>
+            </div>
+          </div>
         </section>
 
         <!-- End -->
@@ -298,15 +328,14 @@
         </section>
       </main>
     </div>
-    <SwarmMark />
   </div>
 </template>
 
 <script setup>
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import BrandMark from '../components/BrandMark.vue'
-import SwarmMark from '../components/SwarmMark.vue'
-import { PhArrowDown, PhArrowRight } from '@phosphor-icons/vue'
+import FishStream from '../components/landing/FishStream.vue'
+import { PhArrowDown, PhArrowRight, PhArrowUpRight } from '@phosphor-icons/vue'
 import { peekReasoningCheck } from '../api/audit'
 import { getHistory } from '../api/history'
 import {
@@ -362,6 +391,18 @@ function stepState (i) {
 }
 function goTo (id) {
   document.getElementById(id)?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+}
+const order = ['intro', ...chapters.map(c => c.id), 'end']
+function step (dir) {
+  const i = order.indexOf(active.value)
+  const next = order[Math.min(order.length - 1, Math.max(0, i + dir))]
+  if (next && next !== active.value) goTo(next)
+}
+function onKey (e) {
+  if (e.key !== 'Enter' || e.altKey || e.ctrlKey || e.metaKey) return
+  if (e.target?.closest?.('input, textarea, select, button, a, [contenteditable]')) return
+  e.preventDefault()
+  step(e.shiftKey ? -1 : 1)
 }
 const plays = {
   intro: () => {},
@@ -602,11 +643,15 @@ onMounted(() => {
     })
   }, { rootMargin: '0px 0px -25% 0px', threshold: 0.05 })
   els.forEach(el => { spy.observe(el); starter.observe(el) })
+  window.addEventListener('keydown', onKey)
+  document.documentElement.style.scrollSnapType = reduce ? '' : 'y proximity'
 })
 onBeforeUnmount(() => {
   timers.forEach(clearTimeout)
   spy?.disconnect()
   starter?.disconnect()
+  window.removeEventListener('keydown', onKey)
+  document.documentElement.style.scrollSnapType = ''
 })
 </script>
 
@@ -645,7 +690,7 @@ onBeforeUnmount(() => {
 .demo-pill { font: 600 12px var(--mono); letter-spacing: 0.06em; color: var(--ink); border: 1px solid var(--ink); padding: 5px 8px; border-radius: 7px; }
 
 /* layout: chapter rail + story */
-.layout { max-width: 1320px; margin: 0 auto; padding: 0 40px; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 80px; }
+.layout { position: relative; z-index: 1; max-width: 1320px; margin: 0 auto; padding: 0 40px; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 80px; }
 .rail { position: sticky; top: 64px; height: calc(100dvh - 64px); display: flex; flex-direction: column; justify-content: center; }
 .rail-label, .mono-label { font: 500 11.5px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .trail { list-style: none; margin-top: 20px; }
@@ -664,7 +709,7 @@ onBeforeUnmount(() => {
 .trail-step a:hover .trail-title { color: var(--ink); }
 
 .story { min-width: 0; max-width: 860px; }
-.chapter { scroll-margin-top: 64px; min-height: 92dvh; padding: 96px 0 72px; display: flex; flex-direction: column; justify-content: center; border-bottom: 1px solid var(--line); }
+.chapter { scroll-margin-top: 64px; scroll-snap-align: start; min-height: 92dvh; padding: 96px 0 72px; display: flex; flex-direction: column; justify-content: center; border-bottom: 1px solid var(--line); }
 .chapter.intro { min-height: calc(100dvh - 64px); padding-top: 40px; }
 .chapter.end { border-bottom: 0; min-height: 70dvh; }
 
@@ -923,6 +968,17 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outlin
 .rc-foot { margin-top: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 14px; color: var(--muted); }
 .rc-link { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-2); }
 .rc-link:hover { text-decoration-color: var(--ink); }
+.rc-more { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; margin-top: 44px; }
+.rc-list, .rc-issues { list-style: none; margin-top: 4px; }
+.rc-list li { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; line-height: 1.5; color: var(--ink-2); }
+.rc-list .n { font: 500 12.5px/1.6 var(--mono); color: var(--accent-ink); font-variant-numeric: tabular-nums; }
+.rc-src { margin-top: 14px; font-size: 13.5px; line-height: 1.55; color: var(--muted); }
+.rc-src a { display: inline-flex; align-items: center; gap: 3px; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-2); }
+.rc-src a:hover { text-decoration-color: var(--ink); }
+.rc-issues li { padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; line-height: 1.5; }
+.rc-issues .p { display: block; color: var(--ink); }
+.rc-issues .f { display: block; color: var(--muted); }
+@media (max-width: 900px) { .rc-more { grid-template-columns: minmax(0, 1fr); gap: 28px; } }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
 /* end */

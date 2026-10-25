@@ -719,13 +719,14 @@ def _build_graph_impl():
                     )
                     builder.set_ontology(graph_id, ontology)
 
-                    # Add text (progress_callback signature is (msg, progress_ratio))
-                    def add_progress_callback(msg, progress_ratio):
+                    # Add text (progress_callback signature is (msg, progress_ratio[, detail]))
+                    def add_progress_callback(msg, progress_ratio, detail=None):
                         progress = 15 + int(progress_ratio * 40)  # 15% - 55%
                         task_manager.update_task(
                             task_id,
                             message=msg,
-                            progress=progress
+                            progress=progress,
+                            progress_detail=detail
                         )
 
                     task_manager.update_task(
@@ -754,12 +755,14 @@ def _build_graph_impl():
                     progress=55
                 )
                 
-                def wait_progress_callback(msg, progress_ratio):
+                def wait_progress_callback(msg, progress_ratio, detail=None):
+                    # detail: the chunk being read now and what the last one yielded (local Graphiti)
                     progress = 55 + int(progress_ratio * 35)  # 55% - 90%
                     task_manager.update_task(
                         task_id,
                         message=msg,
-                        progress=progress
+                        progress=progress,
+                        progress_detail=detail
                     )
                 
                 builder._wait_for_batch(submission, wait_progress_callback)

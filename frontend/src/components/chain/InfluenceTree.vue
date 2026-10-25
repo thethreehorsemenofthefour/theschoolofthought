@@ -16,9 +16,7 @@
           <component :is="actionIcon(node.decision.action)" class="act" :size="13" />
           <span class="txt">{{ node.decision.decision_summary }}</span>
         </button>
-        <span v-if="node.reach" class="reach mono" :title="`${node.reach} reactions downstream from ${node.agents} other agent${node.agents === 1 ? '' : 's'}`">
-          <PhArrowElbowDownRight :size="10" />{{ node.reach }}
-        </span>
+        <span v-if="node.reach" class="reach mono" :title="`${node.reach} reactions downstream from ${node.agents} other agent${node.agents === 1 ? '' : 's'}`">{{ node.reach }}</span>
       </div>
       <InfluenceTree v-if="!flat && isOpen(node) && node.children.length" :simulation-id="simulationId" :roots="node.children.map(c => c.id)"
                      :depth="depth + 1" :max-depth="maxDepth" />
@@ -47,7 +45,7 @@ export const actionWord = a => ACTIONS[a]?.[1] || (a || '').replace(/_/g, ' ').t
 
 <script setup>
 import { computed, reactive } from 'vue'
-import { PhArrowElbowDownRight, PhCaretDown, PhCaretRight, PhDot } from '@phosphor-icons/vue'
+import { PhCaretDown, PhCaretRight, PhDot } from '@phosphor-icons/vue'
 import { focusOf, setFocus, useAuditTrail } from '../../composables/auditTrail'
 
 defineOptions({ name: 'InfluenceTree' })
@@ -128,6 +126,5 @@ const focusAgent = id => setFocus(props.simulationId, { agentId: String(id), eve
 .what:hover .txt { color: #161616; }
 .act { flex: none; color: #6B6B6B; }
 .txt { font-size: 12px; line-height: 1.4; color: #555; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reach { flex: none; display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; font-weight: 600; color: #161616; white-space: nowrap; }
-.reach svg { color: #A3A3A3; }
+.reach { flex: none; font-size: 10.5px; font-weight: 600; color: #161616; white-space: nowrap; }
 </style>

@@ -468,18 +468,59 @@ let currentSimulation = null
 let linkLabelsRef = null
 let linkLabelBgRef = null
 
+// ---- size: the svg follows its pane (split handle, docked inspector, window) ----
+// The layout is built once per graph at the pane's size; later size changes only move the
+// viewBox, the zoom extent and the centre forces, and slide the nodes so the graph stays
+// centred. A pane that is collapsed (0 wide) when the data arrives is drawn when it opens.
+let size = { width: 0, height: 0 }
+let pendingRender = false // the data arrived while the pane had no size
+let zoomRef = null
+let drawRef = null // draws the current positions (the simulation's tick)
+let simNodesRef = null
+let resizeObserver = null
+let fitFrame = 0
+let userMoved = false // the user zoomed, panned or dragged a node: stop auto-fitting
+const measure = () => {
+  const el = graphContainer.value
+  return { width: el?.clientWidth || 0, height: el?.clientHeight || 0 }
+}
+
+// Zoom so every node (with room for its label) is inside the pane; never enlarge past 1:1
+const fitToNodes = (animate) => {
+  const nodes = simNodesRef
+  if (!zoomRef || !graphSvg.value || !nodes?.length || !size.width || !size.height) return
+  let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity
+  for (const n of nodes) {
+    if (!Number.isFinite(n.x) || !Number.isFinite(n.y)) continue
+    x0 = Math.min(x0, n.x); y0 = Math.min(y0, n.y); x1 = Math.max(x1, n.x); y1 = Math.max(y1, n.y)
+  }
+  if (!Number.isFinite(x0)) return
+  const pad = 64
+  const scale = Math.max(0.1, Math.min(1, size.width / (x1 - x0 + pad * 2), size.height / (y1 - y0 + pad * 2)))
+  const t = d3.zoomIdentity
+    .translate(size.width / 2 - scale * (x0 + x1) / 2, size.height / 2 - scale * (y0 + y1) / 2)
+    .scale(scale)
+  const svg = d3.select(graphSvg.value)
+  ;(animate ? svg.transition().duration(450) : svg).call(zoomRef.transform, t)
+}
+
 const renderGraph = () => {
   if (!graphSvg.value || !props.graphData) return
-  
+  const { width, height } = measure()
+  // Not laid out yet, or collapsed by the view mode: never lay out at 0 wide
+  if (!width || !height) { pendingRender = true; return }
+  pendingRender = false
+  size = { width, height }
+
   // Stop the previous simulation
   if (currentSimulation) {
     currentSimulation.stop()
   }
-  
-  const container = graphContainer.value
-  const width = container.clientWidth
-  const height = container.clientHeight
-  
+  currentSimulation = null
+  zoomRef = null
+  drawRef = null
+  simNodesRef = null
+
   const svg = d3.select(graphSvg.value)
     .attr('width', width)
     .attr('height', height)
@@ -631,10 +672,13 @@ const renderGraph = () => {
 
   const g = svg.append('g')
   
-  // Zoom
-  svg.call(d3.zoom().extent([[0, 0], [width, height]]).scaleExtent([0.1, 4]).on('zoom', (event) => {
+  // Zoom (a press that moves less than 4px still counts as a click)
+  const zoom = d3.zoom().extent([[0, 0], [width, height]]).scaleExtent([0.1, 4]).clickDistance(4).on('zoom', (event) => {
+    if (event.sourceEvent) userMoved = true // a wheel or a drag, not a programmatic fit
     g.attr('transform', event.transform)
-  }))
+  })
+  svg.call(zoom)
+  zoomRef = zoom
 
   // Links - use <path> to support curves
   const linkGroup = g.append('g').attr('class', 'links')
@@ -830,6 +874,7 @@ const renderGraph = () => {
         if (!d._isDragging && distance > 3) {
           // Restart the simulation only once a real drag is detected
           d._isDragging = true
+          userMoved = true
           simulation.alphaTarget(0.3).restart()
         }
         
@@ -906,7 +951,7 @@ const renderGraph = () => {
   influenceGroupRef = influenceGroup
   updateInfluence()
 
-  simulation.on('tick', () => {
+  const draw = () => {
     // Update link paths
     link.attr('d', d => getLinkPath(d))
     positionInfluence()
@@ -940,16 +985,65 @@ const renderGraph = () => {
     nodeLabels
       .attr('x', d => d.x)
       .attr('y', d => d.y)
-  })
-  
-  // Clicking empty space closes the detail panel
-  svg.on('click', () => {
-    selectedItem.value = null
+  }
+  simulation.on('tick', draw)
+  drawRef = draw
+  simNodesRef = nodes
+
+  // Settle most of the layout before the first paint, fit it to the pane, and fit once more
+  // (animated) when the forces come to rest, unless the user has taken over the view
+  userMoved = false
+  simulation.tick(200)
+  draw()
+  fitToNodes(false)
+  simulation.on('end', () => { if (!userMoved) fitToNodes(true) })
+
+  // Clicking empty space (not a node, a shown link, an arrow or a label) deselects: the detail
+  // panel closes and the shared focus clears. The click that ends a pan does not count: d3-zoom
+  // cancels it, and the pointer's travel is checked too.
+  let pressedAt = null
+  svg.on('pointerdown.deselect', (event) => { pressedAt = [event.clientX, event.clientY] })
+  svg.on('click', (event) => {
+    if (event.defaultPrevented) return
+    if (pressedAt && Math.hypot(event.clientX - pressedAt[0], event.clientY - pressedAt[1]) > 4) return
+    closeDetailPanel()
     node.attr('stroke', '#fff').attr('stroke-width', 2.5)
     resetLinkStyles()
     linkLabelBg.attr('fill', 'rgba(255,255,255,0.95)')
     linkLabels.attr('fill', '#6B6B6B')
+    setFocus(props.simulationId, { agentId: null, eventId: null, batchId: null, entity: null }, { open: false })
   })
+}
+
+// Fit the drawn graph to the pane's current size without rebuilding it. The nodes slide by
+// half the change so the layout stays centred; a graph that could not be drawn yet is drawn now.
+const fitSize = () => {
+  if (!graphSvg.value || !props.graphData) return
+  const { width, height } = measure()
+  if (!width || !height) return
+  if (pendingRender) { renderGraph(); return }
+  if (!currentSimulation) return
+  const dx = (width - size.width) / 2
+  const dy = (height - size.height) / 2
+  if (!dx && !dy) return
+  size = { width, height }
+  d3.select(graphSvg.value).attr('width', width).attr('height', height).attr('viewBox', `0 0 ${width} ${height}`)
+  zoomRef?.extent([[0, 0], [width, height]])
+  currentSimulation.force('center')?.x(width / 2).y(height / 2)
+  currentSimulation.force('x')?.x(width / 2)
+  currentSimulation.force('y')?.y(height / 2)
+  for (const n of simNodesRef || []) {
+    n.x += dx
+    n.y += dy
+    if (n.fx != null) n.fx += dx
+    if (n.fy != null) n.fy += dy
+  }
+  drawRef?.()
+  if (!userMoved) fitToNodes(false)
+}
+// One fit per frame, however many size changes a drag reports
+const scheduleFit = () => {
+  if (!fitFrame) fitFrame = requestAnimationFrame(() => { fitFrame = 0; fitSize() })
 }
 
 watch(() => props.graphData, () => {
@@ -959,16 +1053,24 @@ watch(() => props.graphData, () => {
 // Watch the edge label toggle
 watch(showEdgeLabels, () => applyStrength())
 
-const handleResize = () => {
-  nextTick(renderGraph)
-}
+// The pane's own size is what matters (split handle, docked inspector, view mode); the window
+// resize event stays as a fallback and for the synthetic events the layout code dispatches.
+const handleResize = () => scheduleFit()
 
 onMounted(() => {
   window.addEventListener('resize', handleResize)
+  if (typeof ResizeObserver !== 'undefined' && graphContainer.value) {
+    resizeObserver = new ResizeObserver(scheduleFit)
+    resizeObserver.observe(graphContainer.value)
+  }
+  if (props.graphData) nextTick(renderGraph)
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  if (fitFrame) cancelAnimationFrame(fitFrame)
   if (currentSimulation) {
     currentSimulation.stop()
   }

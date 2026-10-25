@@ -1,199 +1,106 @@
-<div align="center">
+# School of Thought
 
-<img src="./static/image/MiroFish_logo_compressed.jpeg" alt="MiroFish Logo" width="75%"/>
+Rehearse a decision before you make it.
 
-<a href="https://trendshift.io/repositories/16144" target="_blank"><img src="https://trendshift.io/api/badge/repositories/16144" alt="666ghj%2FMiroFish | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
+Describe a decision. School of Thought asks what it needs to know, researches it with
+cited sources, writes a brief, casts the people who would react, and simulates them for
+days in two worlds. Every agent decision is recorded with the agent's stated reasons,
+tagged by an observer model, closed into a Merkle block per round and anchored on Solana.
+The report says where the cast started, how it moved, who held, and what would change the
+outcome, and you can verify any record against the chain afterwards.
 
-<em>A Simple and Universal Swarm Intelligence Engine, Predicting Anything</em>
+## How a run works
 
-<a href="https://www.shanda.com/" target="_blank"><img src="./static/image/shanda_logo.png" alt="666ghj%2FMiroFish | Shanda" height="40"/></a>
+1. **Prompt.** One or two sentences on the landing page, or attach a brief (PDF, Markdown, text).
+2. **Questions.** A few questions about the decision, so the research answers the right one.
+3. **Research.** Searches, reads the best sources and keeps only facts whose quote is on the page.
+4. **Brief and cast.** A brief with the options, assumptions and 8 to 12 roles: competitors,
+   customers, regulators, critics.
+5. **Graph.** The brief becomes a knowledge graph (Graphiti on Neo4j, or Zep Cloud).
+6. **Personas.** Each role gets a profile, a position, red lines and the one thing that would
+   change its mind.
+7. **Simulation.** The cast acts over simulated hours in Info Plaza and Topic Community.
+   Scheduled events land mid-run. Repeats and self-engagement are refused, and the refusal
+   is on chain too.
+8. **On the record.** Each round's decisions close into one Merkle block whose root is
+   written to Solana in a memo transaction.
+9. **Report.** Verdict, how the decision moved, who held and who moved, the arguments that
+   carried, what would change the outcome, and the limits. Every number comes from the
+   records; quotes are verbatim with record ids.
+10. **Afterwards.** Chat with the report agent or any agent (interviews are audited), open
+    any block or record, and verify it against the finalized transaction.
 
-[![GitHub Stars](https://img.shields.io/github/stars/666ghj/MiroFish?style=flat-square&color=DAA520)](https://github.com/666ghj/MiroFish/stargazers)
-[![GitHub Watchers](https://img.shields.io/github/watchers/666ghj/MiroFish?style=flat-square)](https://github.com/666ghj/MiroFish/watchers)
-[![GitHub Forks](https://img.shields.io/github/forks/666ghj/MiroFish?style=flat-square)](https://github.com/666ghj/MiroFish/network)
-[![Docker](https://img.shields.io/badge/Docker-Build-2496ED?style=flat-square&logo=docker&logoColor=white)](https://hub.docker.com/)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/666ghj/MiroFish)
+The demo page (`/demo`) walks through one full run: "Is 4 a good private key?"
 
-[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white)](http://discord.gg/ePf5aPaHnA)
-[![X](https://img.shields.io/badge/X-Follow-000000?style=flat-square&logo=x&logoColor=white)](https://x.com/mirofish_ai)
-[![Instagram](https://img.shields.io/badge/Instagram-Follow-E4405F?style=flat-square&logo=instagram&logoColor=white)](https://www.instagram.com/mirofish_ai/)
+## Running it
 
-</div>
-
-## ⚡ Overview
-
-**MiroFish** is a next-generation AI prediction engine powered by multi-agent technology. By extracting seed information from the real world (such as breaking news, policy drafts, or financial signals), it automatically constructs a high-fidelity parallel digital world. Within this space, thousands of intelligent agents with independent personalities, long-term memory, and behavioral logic freely interact and undergo social evolution. You can inject variables dynamically from a "God's-eye view" to precisely deduce future trajectories — **rehearse the future in a digital sandbox, and win decisions after countless simulations**.
-
-> You only need to: Upload seed materials (data analysis reports or interesting novel stories) and describe your prediction requirements in natural language</br>
-> MiroFish will return: A detailed prediction report and a deeply interactive high-fidelity digital world
-
-### Our Vision
-
-MiroFish is dedicated to creating a swarm intelligence mirror that maps reality. By capturing the collective emergence triggered by individual interactions, we break through the limitations of traditional prediction:
-
-- **At the Macro Level**: We are a rehearsal laboratory for decision-makers, allowing policies and public relations to be tested at zero risk
-- **At the Micro Level**: We are a creative sandbox for individual users — whether deducing novel endings or exploring imaginative scenarios, everything can be fun, playful, and accessible
-
-From serious predictions to playful simulations, we let every "what if" see its outcome, making it possible to predict anything.
-
-## 🌐 Live Demo
-
-Welcome to visit our online demo environment and experience a prediction simulation on trending public opinion events we've prepared for you: [mirofish-live-demo](https://666ghj.github.io/mirofish-demo/)
-
-## 📸 Screenshots
-
-<div align="center">
-<table>
-<tr>
-<td><img src="./static/image/Screenshot/screenshot-1.png" alt="Screenshot 1" width="100%"/></td>
-<td><img src="./static/image/Screenshot/screenshot-2.png" alt="Screenshot 2" width="100%"/></td>
-</tr>
-<tr>
-<td><img src="./static/image/Screenshot/screenshot-3.png" alt="Screenshot 3" width="100%"/></td>
-<td><img src="./static/image/Screenshot/screenshot-4.png" alt="Screenshot 4" width="100%"/></td>
-</tr>
-<tr>
-<td><img src="./static/image/Screenshot/screenshot-5.png" alt="Screenshot 5" width="100%"/></td>
-<td><img src="./static/image/Screenshot/screenshot-6.png" alt="Screenshot 6" width="100%"/></td>
-</tr>
-</table>
-</div>
-
-## 🎬 Demo Videos
-
-### 1. Wuhan University Public Opinion Simulation + MiroFish Project Introduction
-
-<div align="center">
-<a href="https://www.bilibili.com/video/BV1VYBsBHEMY/" target="_blank"><img src="./static/image/whu-simulation-demo-cover.png" alt="MiroFish Demo Video" width="75%"/></a>
-
-Click the image to watch the complete demo video for prediction using BettaFish-generated "Wuhan University Public Opinion Report"
-</div>
-
-### 2. Dream of the Red Chamber Lost Ending Simulation
-
-<div align="center">
-<a href="https://www.bilibili.com/video/BV1cPk3BBExq" target="_blank"><img src="./static/image/dream-of-the-red-chamber-demo-cover.jpg" alt="MiroFish Demo Video" width="75%"/></a>
-
-Click the image to watch MiroFish's deep prediction of the lost ending based on hundreds of thousands of words from the first 80 chapters of "Dream of the Red Chamber"
-</div>
-
-> **Financial Prediction**, **Political News Prediction** and more examples coming soon...
-
-## 🔄 Workflow
-
-1. **Graph Building**: Seed extraction & Individual/collective memory injection & GraphRAG construction
-2. **Environment Setup**: Entity relationship extraction & Persona generation & Agent configuration injection
-3. **Simulation**: Dual-platform parallel simulation & Auto-parse prediction requirements & Dynamic temporal memory updates
-4. **Report Generation**: ReportAgent with rich toolset for deep interaction with post-simulation environment
-5. **Deep Interaction**: Chat with any agent in the simulated world & Interact with ReportAgent
-
-## 🚀 Quick Start
-
-This fork adds a self-hosted Solana decision audit trail. See
-[setup, APIs, and recovery](./SOLANA_AUDIT.md) and the separate
-[inventory of changes from upstream](./SOLANA_AUDIT_CHANGES.md).
-
-### Option 1: Source Code Deployment (Recommended)
-
-#### Prerequisites
-
-| Tool | Version | Description | Check Installation |
-|------|---------|-------------|-------------------|
-| **Node.js** | 18+ | Frontend runtime, includes npm | `node -v` |
-| **Python** | ≥3.11, ≤3.12 | Backend runtime | `python --version` |
-| **uv** | Latest | Python package manager | `uv --version` |
-
-#### 1. Configure Environment Variables
+Requirements: Python 3.11 or 3.12, Node 18+, Docker (Neo4j), a Solana CLI for the local
+validator, and at least one model key.
 
 ```bash
-# Copy the example configuration file
-cp .env.example .env
-
-# Edit the .env file and fill in the required API keys
+# backend (port 5001)
+cd backend
+python -m venv .venv
+.venv/Scripts/pip install -r requirements.txt   # or: uv sync
+cp ../.env.example ../.env                      # fill in the keys you have
+.venv/Scripts/python run.py
 ```
-
-**Required Environment Variables:**
-
-```env
-# LLM API Configuration (supports any LLM API with OpenAI SDK format)
-# Recommended: Alibaba Qwen-plus model via Bailian Platform: https://bailian.console.aliyun.com/
-# High consumption, try simulations with fewer than 40 rounds first
-LLM_API_KEY=your_api_key
-LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
-LLM_MODEL_NAME=qwen-plus
-
-# Zep Cloud Configuration
-# Free monthly quota is sufficient for simple usage: https://app.getzep.com/
-ZEP_API_KEY=your_zep_api_key
-```
-
-#### 2. Install Dependencies
 
 ```bash
-# One-click installation of all dependencies (root + frontend + backend)
-npm run setup:all
-```
-
-Or install step by step:
-
-```bash
-# Install Node dependencies (root + frontend)
-npm run setup
-
-# Install Python dependencies (backend, auto-creates virtual environment)
-npm run setup:backend
-```
-
-#### 3. Start Services
-
-```bash
-# Start both frontend and backend (run from project root)
+# frontend (port 3000)
+cd frontend
+npm install
 npm run dev
 ```
 
-**Service URLs:**
-- Frontend: `http://localhost:3000`
-- Backend API: `http://localhost:5001`
+Services the backend expects (see `AGENTS.md` for the exact commands):
 
-**Start Individually:**
+- **Neo4j** for the local graph backend (`GRAPH_BACKEND=graphiti`), or a Zep Cloud key.
+- **Solana** local validator on `127.0.0.1:8899` with history kept
+  (`scripts/start_local_solana.sh`); records are verified against it.
+- **Models.** Every model call goes through the backend gateway (`/llm/v1`). The switch on
+  the landing page picks a profile; each profile maps the roles (orchestrator, agents,
+  annotator, graph, summaries) to a provider: Gemini, NVIDIA, OpenRouter free models, an
+  OpenAI Responses endpoint, or a local Ollama model as the last fallback. Keys live in
+  `.env` and are never committed.
+
+Then open http://localhost:3000, describe a decision, and follow the steps.
+
+## Checking the chain
+
+- The run page shows the blocks as they close. The inspector on the right opens any block,
+  record or transaction.
+- **Verify** recomputes the record hash, walks the Merkle proof and reads the root from the
+  finalized memo transaction on the validator.
+- `POST /api/audit/<simulation>/verify` does the same from the command line.
+
+## Reasoning check
+
+`experiments/cot_vs_interp/` asks how far an agent's stated reasoning can be trusted: it
+slips a hint into prompts and compares what changed with what the chain of thought admits,
+and with a linear probe on the model's activations. The newest run's numbers appear on the
+demo page and at `/reasoning/<simulation>`.
+
+## Repository
+
+| Path | What |
+| --- | --- |
+| `backend/app/` | Flask API: research, graph, simulation, report, settings, model gateway |
+| `backend/mirofish_audit/` | Audit core: capture, records, store, Merkle, annotator, Solana, dashboard API |
+| `backend/scripts/` | Simulation runners (subprocesses) and the local validator script |
+| `frontend/src/` | Vue 3 app: landing, step pages, chain inspector, graph, demo |
+| `experiments/cot_vs_interp/` | Reasoning check (own venv with GPU PyTorch) |
+| `AGENTS.md` | Architecture, conventions, local setup and the pitfalls we hit |
+| `SOLANA_AUDIT.md`, `SOLANA_AUDIT_CHANGES.md` | Audit design and the change log |
+
+## Tests
 
 ```bash
-npm run backend   # Start backend only
-npm run frontend  # Start frontend only
+cd backend && .venv/Scripts/python -m pytest -q    # three POSIX chmod tests fail on Windows
+cd frontend && npx vite build
 ```
 
-### Option 2: Docker Deployment
+## Licence
 
-```bash
-# 1. Configure environment variables (same as source deployment)
-cp .env.example .env
-
-# 2. Pull image and start
-docker compose up -d
-```
-
-Reads `.env` from root directory by default, maps ports `3000 (frontend) / 5001 (backend)`
-
-> Mirror address for faster pulling is provided as comments in `docker-compose.yml`, replace if needed.
-
-## 📬 Join the Conversation
-
-Join the community on [Discord](http://discord.gg/ePf5aPaHnA).
-
-The MiroFish team is recruiting full-time/internship positions. If you're interested in multi-agent simulation and LLM applications, feel free to send your resume to: **mirofish@shanda.com**
-
-## 📄 Acknowledgments
-
-**MiroFish has received strategic support and incubation from Shanda Group!**
-
-MiroFish's simulation engine is powered by **[OASIS (Open Agent Social Interaction Simulations)](https://github.com/camel-ai/oasis)**, We sincerely thank the CAMEL-AI team for their open-source contributions!
-
-## 📈 Project Statistics
-
-<a href="https://github.com/666ghj/MiroFish">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="static/image/star-history-dark.svg" />
-   <source media="(prefers-color-scheme: light)" srcset="static/image/star-history-light.svg" />
-   <img alt="666ghj/MiroFish Star History Chart" src="static/image/star-history-light.svg" />
- </picture>
-</a>
+AGPL-3.0, see `LICENSE`. The simulation engine this project builds on is open source
+under the same licence.
