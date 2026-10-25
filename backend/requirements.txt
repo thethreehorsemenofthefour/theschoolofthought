@@ -8,6 +8,7 @@
 # ============= Core framework =============
 flask>=3.0.0
 flask-cors>=6.0.0
+requests>=2.31.0
 
 # ============= LLM =============
 # OpenAI SDK (all LLM calls use the OpenAI-compatible format)

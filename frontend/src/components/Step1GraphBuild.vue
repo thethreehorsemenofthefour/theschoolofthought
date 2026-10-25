@@ -16,10 +16,6 @@
         </div>
         
         <div class="card-content">
-          <p class="api-note">POST /api/graph/ontology/generate</p>
-          <p class="description">
-            {{ $t('step1.ontologyDesc') }}
-          </p>
 
           <!-- Loading / Progress -->
           <div v-if="currentPhase === 0 && ontologyProgress" class="progress-section">
@@ -34,7 +30,7 @@
                   <span class="detail-type-badge">{{ selectedOntologyItem.itemType === 'entity' ? 'ENTITY' : 'RELATION' }}</span>
                   <span class="detail-name">{{ selectedOntologyItem.name }}</span>
                </div>
-               <button class="close-btn" @click="selectedOntologyItem = null">×</button>
+               <button class="close-btn" aria-label="Close" title="Close" @click="selectedOntologyItem = null"><PhX :size="16" /></button>
             </div>
             <div class="detail-body">
                <div class="detail-desc">{{ selectedOntologyItem.description }}</div>
@@ -65,7 +61,7 @@
                   <div class="conn-list">
                      <div v-for="(conn, idx) in selectedOntologyItem.source_targets" :key="idx" class="conn-item">
                         <span class="conn-node">{{ conn.source }}</span>
-                        <span class="conn-arrow">→</span>
+                        <PhArrowRight class="conn-arrow" :size="12" />
                         <span class="conn-node">{{ conn.target }}</span>
                      </div>
                   </div>
@@ -120,10 +116,6 @@
         </div>
 
         <div class="card-content">
-          <p class="api-note">POST /api/graph/build</p>
-          <p class="description">
-            {{ $t('step1.graphRagDesc') }}
-          </p>
           
           <!-- Stats Cards -->
           <div class="stats-grid">
@@ -156,33 +148,19 @@
         </div>
         
         <div class="card-content">
-          <p class="api-note">POST /api/simulation/create</p>
-          <p class="description">{{ $t('step1.buildCompleteDesc') }}</p>
           <button 
             class="action-btn" 
             :disabled="currentPhase < 2 || creatingSimulation"
             @click="handleEnterEnvSetup"
           >
             <span v-if="creatingSimulation" class="spinner-sm"></span>
-            {{ creatingSimulation ? $t('step1.creating') : $t('step1.enterEnvSetup') + ' ➝' }}
+            {{ creatingSimulation ? $t('step1.creating') : $t('step1.enterEnvSetup') }}
+            <PhArrowRight v-if="!creatingSimulation" class="btn-icon" :size="14" />
           </button>
         </div>
       </div>
     </div>
 
-    <!-- Bottom Info / Logs -->
-    <div class="system-logs">
-      <div class="log-header">
-        <span class="log-title">SYSTEM DASHBOARD</span>
-        <span class="log-id">{{ projectData?.project_id || 'NO_PROJECT' }}</span>
-      </div>
-      <div class="log-content" ref="logContent">
-        <div class="log-line" v-for="(log, idx) in systemLogs" :key="idx">
-          <span class="log-time">{{ log.time }}</span>
-          <span class="log-msg">{{ log.msg }}</span>
-        </div>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -191,6 +169,7 @@ import { computed, ref, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { createSimulation } from '../api/simulation'
+import { PhArrowRight, PhX } from '@phosphor-icons/vue'
 
 const router = useRouter()
 const { t } = useI18n()
@@ -207,7 +186,6 @@ const props = defineProps({
 defineEmits(['next-step'])
 
 const selectedOntologyItem = ref(null)
-const logContent = ref(null)
 const creatingSimulation = ref(false)
 
 // Go to environment setup: create a simulation and navigate to it
@@ -262,14 +240,6 @@ const formatDate = (dateStr) => {
   return d.toLocaleTimeString('en-US', { hour12: false }) + '.' + d.getMilliseconds()
 }
 
-// Auto-scroll logs
-watch(() => props.systemLogs.length, () => {
-  nextTick(() => {
-    if (logContent.value) {
-      logContent.value.scrollTop = logContent.value.scrollHeight
-    }
-  })
-})
 </script>
 
 <style scoped>
@@ -468,6 +438,8 @@ watch(() => props.systemLogs.length, () => {
     color: #999;
     cursor: pointer;
     line-height: 1;
+    display: inline-flex;
+    align-items: center;
 }
 
 .close-btn:hover {
@@ -568,6 +540,7 @@ watch(() => props.systemLogs.length, () => {
 
 .conn-arrow {
     color: #BBB;
+    flex-shrink: 0;
 }
 
 /* Step 02 Stats */
@@ -612,6 +585,11 @@ watch(() => props.systemLogs.length, () => {
   font-weight: 600;
   cursor: pointer;
   transition: opacity 0.2s;
+}
+
+.action-btn .btn-icon {
+  vertical-align: -2px;
+  margin-left: 4px;
 }
 
 .action-btn:hover:not(:disabled) {

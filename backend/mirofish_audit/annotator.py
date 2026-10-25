@@ -71,8 +71,12 @@ INSTRUCTIONS = (
     '- "decision_id": copied exactly from the input;\n'
     f'- "main_points": 1 to {MAX_POINTS} short sentences (under {MAX_POINT_CHARS} characters each) '
     "capturing the key points of the agent's reasoning, preferring the exposed reasoning when present;\n"
-    '- "stance": a number from -1 (against the proposal in the question) to 1 (for it); 0 if neutral '
-    "or unrelated;\n"
+    # Without the guidance on leanings, GPT models scored nearly every hedged decision 0.0
+    '- "stance": how this decision leans on the question, from -1 to 1. 1 means fully for the proposal as '
+    "stated in the question; -1 means fully against it (it prefers an alternative, waiting or not acting, or "
+    "argues the proposal will fail). Use the whole range: a mild lean is 0.2 to 0.4 either way, a clear one 0.5 "
+    "to 0.8. Reservations, conditions or calls for more evidence lean slightly against (-0.1 to -0.3) unless the "
+    "agent still backs the proposal. Use exactly 0 only when the decision says nothing that bears on the question;\n"
     '- "assumptions": the ids of the listed assumptions this reasoning relies on, or [] if none.\n'
     'Respond as {"annotations": [ ... ]} with exactly one entry per input decision.'
 )

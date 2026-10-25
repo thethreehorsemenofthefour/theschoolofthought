@@ -8,6 +8,7 @@ import InteractionView from '../views/InteractionView.vue'
 import ChainView from '../views/ChainView.vue'
 import TransactionView from '../views/TransactionView.vue'
 import ReasoningCheckView from '../views/ReasoningCheckView.vue'
+import DemoView from '../views/DemoView.vue'
 
 const routes = [
   {
@@ -56,6 +57,12 @@ const routes = [
     name: 'Transaction',
     component: TransactionView,
     props: true
+  },
+  {
+    // Scripted walkthrough of one full run: "Is 4 a good private key?"
+    path: '/demo',
+    name: 'Demo',
+    component: DemoView
   },
   {
     path: '/reasoning/:simulationId',

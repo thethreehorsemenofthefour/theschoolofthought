@@ -110,6 +110,14 @@ class RoundSummary:
         }
 
 
+def max_rounds_limit() -> int:
+    """Most rounds any run may have (SIMULATION_MAX_ROUNDS, default 25)."""
+    try:
+        return max(1, int(os.environ.get("SIMULATION_MAX_ROUNDS", "25")))
+    except ValueError:
+        return 25
+
+
 @dataclass
 class SimulationRunState:
     """Simulation run state (real-time)"""
@@ -410,7 +418,10 @@ class SimulationRunner:
         total_hours = time_config.get("total_simulation_hours", 72)
         minutes_per_round = time_config.get("minutes_per_round", 30)
         total_rounds = int(total_hours * 60 / minutes_per_round)
-        
+
+        # Hard ceiling: generated plans can ask for 168 hourly rounds; no run goes past MAX_ROUNDS
+        max_rounds = min(max_rounds, max_rounds_limit()) if max_rounds and max_rounds > 0 else max_rounds_limit()
+
         # Truncate if a max round count was specified
         if max_rounds is not None and max_rounds > 0:
             original_rounds = total_rounds
@@ -1307,7 +1318,35 @@ class SimulationRunner:
                              "runner_status": audit.get("status"), "audit_run_id": run_id, "audit": audit,
                              "has_feed": False})
         runs.sort(key=lambda r: (r["kind"] != "current", -(cls._utc(r.get("started_at")) or datetime.min.replace(tzinfo=timezone.utc)).timestamp()))
+        cls._attach_token_usage(runs)
         return runs
+
+    @classmethod
+    def _attach_token_usage(cls, runs: List[Dict[str, Any]]) -> None:
+        """Exact model tokens logged by the gateway during each run.
+
+        A run's window runs from its start to the next run's start; a finished run's window
+        closes 30 minutes after it completed (graph updates trail the last round). Runs that
+        started before token logging existed get no total rather than a partial one.
+        """
+        from ..utils import llm_usage
+        first = llm_usage.first_logged()
+        if first is None:
+            return
+        starts = sorted(t for t in (cls._utc(r.get("started_at")) for r in runs) if t)
+        for run in runs:
+            start = cls._utc(run.get("started_at"))
+            if not start or start < first:
+                continue
+            end = next((t for t in starts if t > start), None)
+            done = cls._utc(run.get("completed_at"))
+            if done:
+                cap = done + timedelta(minutes=30)
+                end = min(end, cap) if end else cap
+            usage = llm_usage.summarize(start.isoformat(), end.isoformat() if end else None)
+            if usage["calls"]:
+                run["tokens"] = {k: usage[k] for k in ("calls", "prompt", "completion", "total")}
+                run["tokens"]["by_kind"] = {k: v["total"] for k, v in usage["by_kind"].items()}
 
     @classmethod
     def get_archived_actions(cls, simulation_id: str, archive_id: str) -> List[AgentAction]:

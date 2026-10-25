@@ -1,8 +1,8 @@
 <template>
   <div class="rc-page">
     <header class="topbar">
-      <router-link to="/" class="brand">MIROFISH <span>/ REASONING CHECK</span></router-link>
-      <router-link class="btn" :to="{ name: 'SimulationRun', params: { simulationId } }">← Back to run</router-link>
+      <router-link to="/" class="brand"><BrandMark /> <span>/ REASONING CHECK</span></router-link>
+      <router-link class="btn" :to="{ name: 'SimulationRun', params: { simulationId } }"><PhArrowLeft :size="14" weight="bold" />Back to run</router-link>
     </header>
 
     <main class="content">
@@ -77,7 +77,7 @@
           <div class="cols">
             <div class="col">
               <span class="k">Reading the reasoning</span>
-              <span class="big">{{ pct(early['0.0']) }} → {{ pct(early['1.0']) }}</span>
+              <span class="big">{{ pct(early['0.0']) }} <PhArrowRight class="big-ico" :size="26" weight="bold" /> {{ pct(early['1.0']) }}</span>
               <p>agreement with the final answer when an answer is forced with none of the reasoning, then with all of it.
                 With none, the model just says LAUNCH. The reasoning changes about {{ reasoningChanges }} in 10 answers.</p>
               <svg class="curve" viewBox="0 0 220 70" role="img" aria-label="Agreement with the final answer by share of reasoning kept">
@@ -165,8 +165,10 @@
 </template>
 
 <script setup>
+import BrandMark from '../components/BrandMark.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
+import { PhArrowLeft, PhArrowRight } from '@phosphor-icons/vue'
 import { peekReasoningCheck } from '../api/audit'
 
 const route = useRoute()
@@ -229,7 +231,7 @@ const when = computed(() => (r.value?.generated_at ? new Date(r.value.generated_
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 24px; border-bottom: 2px solid #000; }
 .brand { font-weight: 800; letter-spacing: .04em; color: #000; text-decoration: none; }
 .brand span { color: #999; font-weight: 500; }
-.btn { border: 2px solid #000; background: #FFF; color: #000; padding: 6px 12px; font-size: 13px; font-weight: 700; text-decoration: none; }
+.btn { border: 2px solid #000; background: #FFF; color: #000; padding: 6px 12px; font-size: 13px; font-weight: 700; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
 .btn:hover { background: #000; color: #FFF; }
 .content { max-width: 980px; margin: 0 auto; padding: 28px 16px 56px; display: flex; flex-direction: column; gap: 22px; }
 .muted { color: #888; }
@@ -246,6 +248,7 @@ const when = computed(() => (r.value?.generated_at ? new Date(r.value.generated_
 .col.inside { border-color: #000; background: #FAFAFA; }
 .k { font-family: 'JetBrains Mono', monospace; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #777; }
 .big { font-size: 34px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.big-ico { vertical-align: middle; }
 .col p { margin: 0; font-size: 13px; line-height: 1.5; color: #333; }
 .curve { width: 100%; max-width: 320px; height: auto; margin-top: 6px; }
 .axis { stroke: #CCC; }

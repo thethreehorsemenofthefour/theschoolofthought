@@ -187,10 +187,11 @@ class GraphBuilderService:
             
             self._wait_for_batch(
                 submission,
-                lambda msg, prog: self.task_manager.update_task(
+                lambda msg, prog, detail=None: self.task_manager.update_task(
                     task_id,
                     progress=60 + int(prog * 0.3),  # 60-90%
-                    message=msg
+                    message=msg,
+                    progress_detail=detail or {}
                 )
             )
             
@@ -664,6 +665,8 @@ class GraphBuilderService:
                         elapsed=int(time.time() - start_time),
                     ),
                     min(max(percent, 0.0), 1.0),
+                    # the chunk being read now and what the last one yielded (local Graphiti only)
+                    *([{"current": getattr(summary, "current")}] if getattr(summary, "current", None) else []),
                 )
 
             if status in terminal_states:

@@ -1,13 +1,16 @@
 <template>
   <div class="tx">
-    <section class="tx-head">
-      <div class="title-row">
-        <span class="k">Solana transaction</span>
-        <span v-if="view" class="pill" :class="pill.cls">{{ pill.text }}</span>
-      </div>
+    <!-- the signature; its colour is the transaction's state on chain -->
+    <section class="tx-head" :class="`s-${state}`" :title="STATE_TEXT[state]">
+      <span class="sr">{{ STATE_TEXT[state] }}</span>
       <div class="sig">
         <code>{{ signature }}</code>
-        <button type="button" class="copy" @click="copy">{{ copied ? 'Copied' : 'Copy' }}</button>
+        <button type="button" class="copy" :title="copied ? 'Copied' : 'Copy signature'" :aria-label="copied ? 'Copied' : 'Copy signature'" @click="copy">
+          <PhCheck v-if="copied" :size="13" /><PhCopy v-else :size="13" />
+        </button>
+      </div>
+      <div v-if="view?.found" class="sub mono">
+        <span>slot {{ view.slot }}</span><span>{{ agoText }}</span><span v-if="view.confirmation !== 'finalized' && view.confirmations != null">{{ view.confirmations }} confirmations</span>
       </div>
     </section>
 
@@ -16,56 +19,55 @@
 
     <template v-else-if="view">
       <div v-if="view.error" class="notice bad">
-        <strong>Could not reach the validator at {{ view.rpc }}</strong>
-        <span>Is it running? What this machine recorded about the transaction is below.</span>
+        <strong>Validator unreachable at {{ view.rpc }}</strong>
+        <span>Showing what this machine recorded.</span>
       </div>
       <div v-else-if="!view.found" class="notice warn">
-        <strong>The validator at {{ view.rpc }} has no record of it</strong>
-        <span>It may have been reset since this run. The block it anchored is still stored here.</span>
+        <strong>Not on the validator at {{ view.rpc }}</strong>
+        <span>It may have been reset since this run; the block is still stored here.</span>
       </div>
 
-      <!-- records → Merkle root → memo → this transaction -->
-      <section v-if="a" class="card chain-card">
-        <h4>What it anchors <small>{{ a.mode === 'merkle' ? 'one Merkle root per block' : 'full records on chain' }}</small></h4>
-        <button type="button" class="row-link" @click="openBlock">
+      <!-- records, then Merkle root, then memo, then this transaction -->
+      <section v-if="a" class="card">
+        <h4 :title="a.mode === 'merkle' ? 'One Merkle root per block' : 'Full records on chain'">Anchors</h4>
+        <button type="button" class="row-link" :class="`s-${anchorState}`" :title="`${STATE_TEXT[anchorState]} · open the block`" @click="openBlock">
           <b class="mono">#{{ pad(a.index) }}</b><span class="lbl">{{ a.label }}</span>
-          <span class="muted">{{ a.record_count }} records</span><span class="go">open block →</span>
+          <span class="muted mono">{{ a.record_count }} records</span><PhArrowRight class="go" :size="13" />
         </button>
         <BlockTree v-if="leaves.length" :leaves="leaves" :agent-name="trail.agentName" @select="openRecord" />
         <ol class="path">
           <li><span class="step">records</span><span>{{ kindsLine }}</span></li>
           <li v-if="a.root"><span class="step">Merkle root</span><code :title="a.root">{{ short(a.root, 10) }}</code></li>
-          <li v-if="memo"><span class="step">memo</span><code>{{ memo.kind === 'merkle' ? 'GOT1 · root · count · range' : memo.kind === 'records' ? `MFA1 · part ${memo.part} of ${memo.parts}` : 'text' }}</code></li>
-          <li><span class="step">transaction</span><span>{{ view.slot != null ? `slot ${view.slot} · ` : '' }}{{ confirmationText }}</span></li>
+          <li v-if="memo"><span class="step">memo</span><code :title="memoTitle">{{ memo.kind === 'merkle' ? 'GOT1' : memo.kind === 'records' ? `MFA1 · ${memo.part}/${memo.parts}` : 'text' }}</code></li>
+          <li class="last" :class="`s-${state}`" :title="STATE_TEXT[state]"><span class="step">transaction</span><span class="mono">{{ view.slot != null ? `slot ${view.slot}` : '—' }}</span></li>
         </ol>
-        <ul class="checks">
-          <li v-for="c in checks" :key="c.text" :class="c.state"><i>{{ c.state === 'ok' ? '✓' : c.state === 'bad' ? '✕' : '?' }}</i>{{ c.text }}</li>
-        </ul>
+        <!-- only what does not check out; a sound anchor needs no list -->
+        <div v-if="problems.length" class="notice bad">
+          <span v-for="p in problems" :key="p" class="problem"><PhWarning :size="13" weight="bold" />{{ p }}</span>
+        </div>
       </section>
       <section v-else class="card">
-        <h4>What it anchors</h4>
-        <p class="muted">This simulation's audit trail did not send this transaction.</p>
+        <h4>Anchors</h4>
+        <p class="muted">Not sent by this simulation's audit trail.</p>
       </section>
 
       <section v-if="view.memos?.length" class="card">
-        <h4>Memo <small>written with the SPL Memo program</small></h4>
+        <h4 title="Written with the SPL Memo program">Memo</h4>
         <div v-for="(m, i) in view.memos" :key="i" class="memo">
           <template v-if="m.kind === 'merkle'">
-            <p class="memo-text mono"><span class="seg marker" title="GitOfThought anchor, version 1">GOT1</span>:<span class="seg root" :title="m.root">{{ m.root }}</span>:<span
+            <p class="memo-text mono"><span class="seg marker" title="School of Thought anchor, version 1">GOT1</span>:<span class="seg root" :title="`Merkle root ${m.root}`">{{ m.root }}</span>:<span
               class="seg" title="record count (hex)">{{ hex(m.count) }}</span>:<span class="seg" title="first sequence (hex)">{{ hex(m.first_sequence) }}</span>:<span
               class="seg" title="last sequence (hex)">{{ hex(m.last_sequence) }}</span></p>
             <dl class="facts">
-              <dt>format</dt><dd>GOT1 · GitOfThought Merkle anchor</dd>
-              <dt>Merkle root</dt><dd class="mono">{{ m.root }}</dd>
-              <dt>records</dt><dd>{{ m.count }}</dd>
-              <dt>sequence</dt><dd class="mono">{{ m.first_sequence }} – {{ m.last_sequence }}</dd>
+              <dt>records</dt><dd class="mono">{{ m.count }}</dd>
+              <dt>sequence</dt><dd class="mono">{{ m.first_sequence }}–{{ m.last_sequence }}</dd>
             </dl>
           </template>
           <template v-else-if="m.kind === 'records'">
             <dl class="facts">
-              <dt>format</dt><dd>MFA1 · full records, part {{ m.part }} of {{ m.parts }}</dd>
-              <dt>block</dt><dd class="mono">{{ short(m.batch_id, 10) }}</dd>
-              <dt>payload</dt><dd>{{ m.payload_chars }} characters</dd>
+              <dt>format</dt><dd>MFA1 · part {{ m.part }} of {{ m.parts }}</dd>
+              <dt>block</dt><dd class="mono" :title="m.batch_id">{{ short(m.batch_id, 10) }}</dd>
+              <dt>payload</dt><dd class="mono">{{ m.payload_chars }} chars</dd>
             </dl>
           </template>
           <p v-else class="memo-text mono">{{ m.text }}</p>
@@ -75,32 +77,27 @@
       <section v-if="view.found" class="card">
         <h4>Transaction</h4>
         <dl class="facts">
-          <dt>result</dt><dd><i class="dot" :class="view.success ? 'finalized' : 'failed'"></i>{{ view.success ? 'Succeeded' : 'Failed' }} · {{ confirmationText }}</dd>
-          <dt>slot</dt><dd class="mono">{{ view.slot }}</dd>
           <dt>time</dt><dd>{{ timeText }}</dd>
-          <dt>fee</dt><dd>{{ sol(view.fee) }} SOL <span class="muted">· {{ view.fee }} lamports</span></dd>
-          <template v-if="view.compute_units != null"><dt>compute</dt><dd>{{ view.compute_units.toLocaleString('en-US') }} units</dd></template>
-          <dt>signer</dt><dd><span class="mono">{{ view.signer }}</span><span v-if="view.signer_matches_run" class="tag ok">this run's key</span></dd>
+          <dt>fee</dt><dd class="mono" :title="`${view.fee} lamports`">{{ sol(view.fee) }} SOL</dd>
+          <template v-if="view.compute_units != null"><dt>compute</dt><dd class="mono">{{ view.compute_units.toLocaleString('en-US') }} units</dd></template>
+          <dt>signer</dt><dd class="mono" :title="view.signer_matches_run ? 'This run\'s key' : 'Not this run\'s key'">{{ view.signer }}</dd>
           <dt>programs</dt><dd>{{ programs }}</dd>
           <dt>blockhash</dt><dd class="mono">{{ view.recent_blockhash }}</dd>
-          <dt>version</dt><dd>{{ view.version }}</dd>
-          <dt>cluster</dt><dd><span class="mono">{{ view.rpc }}</span><span v-if="view.local" class="muted"> · local validator</span></dd>
+          <dt>version</dt><dd class="mono">{{ view.version }}</dd>
+          <dt>cluster</dt><dd class="mono" :title="view.local ? 'Local validator' : ''">{{ view.rpc }}</dd>
         </dl>
       </section>
 
       <details v-if="view.logs?.length" class="card logs">
-        <summary>Program logs · {{ view.logs.length }} lines</summary>
+        <summary>Logs · {{ view.logs.length }} lines</summary>
         <pre>{{ view.logs.join('\n') }}</pre>
       </details>
 
       <div class="foot">
-        <button type="button" class="btn" :disabled="loading" @click="load">{{ loading ? 'Reading…' : 'Read again' }}</button>
-        <a v-if="view.explorer_url" class="btn" :href="view.explorer_url" target="_blank" rel="noopener">Solana Explorer ↗</a>
+        <button type="button" class="btn" :disabled="loading" @click="load"><PhArrowsClockwise :size="13" />{{ loading ? 'Reading…' : 'Read again' }}</button>
+        <a v-if="view.explorer_url" class="btn" :href="view.explorer_url" target="_blank" rel="noopener">Solana Explorer <PhArrowUpRight :size="13" /></a>
+        <span v-else-if="view.local" class="muted" title="Browsers block public sites from reaching a validator on this machine">Local validator: not on the public Explorer</span>
       </div>
-      <p v-if="view.local" class="muted note">
-        Read straight from the validator at {{ view.rpc }}. The public Solana Explorer can't show local transactions:
-        browsers block public sites from reaching a validator on your machine.
-      </p>
     </template>
   </div>
 </template>
@@ -108,13 +105,14 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { PhArrowRight, PhArrowsClockwise, PhArrowUpRight, PhCheck, PhCopy, PhWarning } from '@phosphor-icons/vue'
 import { getTransaction } from '../../api/audit'
 import { setFocus, useAuditTrail } from '../../composables/auditTrail'
 import BlockTree from './BlockTree.vue'
 
 // One anchoring transaction, as the validator returns it, joined to the block of this
 // simulation it anchors. Inside the inspector (embedded) the block and records open
-// there; on the standalone page they open the chain dashboard.
+// there; on the standalone page they open the chain dashboard. State is shown by colour.
 const props = defineProps({
   simulationId: { type: String, required: true },
   signature: { type: String, required: true },
@@ -145,61 +143,42 @@ const a = computed(() => view.value?.anchors || null)
 const memo = computed(() => view.value?.memos?.[0] || null)
 const leaves = computed(() => (trail.chain.value?.blocks || []).find(b => b.batch_id === a.value?.batch_id)?.leaves || [])
 
-const confirmationText = computed(() => {
+const STATE_TEXT = { finalized: 'Finalized on Solana', sent: 'Sent, not final yet', failed: 'Transaction failed', none: 'Not on chain' }
+const state = computed(() => {
   const v = view.value
-  if (!v) return ''
-  if (v.confirmation === 'finalized') return 'finalized'
-  if (v.confirmation) return `${v.confirmation}${v.confirmations != null ? ` · ${v.confirmations} confirmations` : ''}`
-  return a.value?.state || 'unknown'
+  if (!v || v.error || !v.found) return 'none'
+  if (!v.success) return 'failed'
+  return v.confirmation === 'finalized' ? 'finalized' : 'sent'
 })
-const pill = computed(() => {
-  const v = view.value
-  if (!v) return { cls: '', text: '' }
-  if (v.error) return { cls: 'unknown', text: 'Validator offline' }
-  if (!v.found) return { cls: 'unknown', text: 'Not on this validator' }
-  if (!v.success) return { cls: 'bad', text: 'Failed' }
-  if (v.confirmation === 'finalized') return { cls: 'ok', text: 'Finalized' }
-  return { cls: 'pending', text: v.confirmation || 'Pending' }
-})
+const anchorState = computed(() => (a.value?.state === 'finalized' ? 'finalized' : state.value))
+const memoTitle = computed(() => (memo.value?.kind === 'merkle' ? 'GOT1 · root · record count · sequence range' : memo.value?.kind === 'records' ? 'MFA1 · full records' : 'Plain text memo'))
 
-// Each link of the chain from the stored records to this transaction
-const checks = computed(() => {
+// Links of the chain from the stored records to this transaction that fail; passing ones are not listed
+const problems = computed(() => {
   const v = view.value
   if (!v || !a.value) return []
-  const known = v.found
-  const state = ok => (!known ? 'unknown' : ok ? 'ok' : 'bad')
-  const list = [{
-    state: a.value.root_matches_records ? 'ok' : 'bad',
-    text: a.value.root_matches_records
-      ? `The ${a.value.record_count} records stored here hash to this block's Merkle root`
-      : "The records stored here no longer hash to this block's root"
-  }]
-  if (memo.value || !known) {
-    list.push({
-      state: state(!!memo.value?.matches_block),
-      text: known
-        ? memo.value?.matches_block ? `The memo carries block #${pad(a.value.index)}'s root, record count and sequence range` : 'The memo does not match this block'
-        : 'Memo not checked: the validator did not return the transaction'
-    })
-  }
-  if (known) list.push({ state: state(v.signer_matches_run), text: v.signer_matches_run ? `Signed by this run's key ${short(v.signer, 4)}` : 'Signed by a different key than this run' })
-  if (v.same_cluster != null) list.push({ state: v.same_cluster ? 'ok' : 'bad', text: v.same_cluster ? 'On the cluster the run anchored to (genesis hash matches)' : 'This validator is not the cluster the run used' })
-  if (known) list.push({ state: v.confirmation === 'finalized' && v.success ? 'ok' : 'unknown', text: v.confirmation === 'finalized' ? 'Finalized: it can no longer be rolled back' : 'Not finalized yet' })
-  return list
+  const out = []
+  if (!a.value.root_matches_records) out.push("The records stored here no longer hash to this block's root")
+  if (v.found && memo.value && !memo.value.matches_block) out.push('The memo does not match this block')
+  if (v.found && !v.signer_matches_run) out.push("Signed by a different key than this run's")
+  if (v.same_cluster === false) out.push('This validator is not the cluster the run anchored to')
+  return out
 })
 
-const KINDS = { decision: 'decisions', outcome: 'outcomes', outcome_unknown: 'unknown outcomes', annotation: 'observer tags',
-  round_manifest: 'round seals', command_manifest: 'interview seals', capture_error: 'rejected turns', run_start: 'run start',
+const KINDS = { decision: 'decisions', outcome: 'outcomes', outcome_unknown: 'unknown outcomes', annotation: 'tags',
+  round_manifest: 'seals', command_manifest: 'interview seals', capture_error: 'rejected', run_start: 'run start',
   question: 'question', assumption: 'assumptions', recovery_manifest: 'closing record' }
 const kindsLine = computed(() => Object.entries(a.value?.kinds || {}).map(([k, n]) => `${n} ${KINDS[k] || k.replace('_', ' ')}`).join(' · '))
 const programs = computed(() => [...new Set((view.value?.instructions || []).map(i => i.program))].join(', ') || '—')
+const agoText = computed(() => {
+  const t = view.value?.block_time
+  if (!t) return ''
+  const mins = Math.round((Date.now() - t * 1000) / 60000)
+  return mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : mins < 1440 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} d ago`
+})
 const timeText = computed(() => {
   const t = view.value?.block_time
-  if (!t) return '—'
-  const date = new Date(t * 1000)
-  const mins = Math.round((Date.now() - date.getTime()) / 60000)
-  const ago = mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago` : mins < 1440 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} d ago`
-  return `${date.toLocaleString('en-GB')} · ${ago}`
+  return t ? new Date(t * 1000).toLocaleString('en-GB') : '—'
 })
 
 function openBlock () {
@@ -225,66 +204,58 @@ const sol = lamports => (lamports == null ? '—' : (lamports / 1e9).toFixed(6).
 </script>
 
 <style scoped>
-.tx { display: flex; flex-direction: column; gap: 12px; font-family: 'Space Grotesk', system-ui, sans-serif; color: #000; }
+.tx {
+  --ok: #2F7D4F; --ok-bg: #EEF6F1; --wait: #B7791F; --wait-bg: #FBF3E4; --bad: #B42318; --bad-bg: #FBEAE8; --none: #A3A3A3; --none-bg: #F5F5F5;
+  display: flex; flex-direction: column; gap: 12px; font-family: 'Space Grotesk', system-ui, sans-serif; color: #161616;
+}
+.s-finalized { --s: var(--ok); --s-bg: var(--ok-bg); }
+.s-sent { --s: var(--wait); --s-bg: var(--wait-bg); }
+.s-failed { --s: var(--bad); --s-bg: var(--bad-bg); }
+.s-none { --s: var(--none); --s-bg: var(--none-bg); }
 .tx > * { flex-shrink: 0; }
 .mono, code { font-family: 'JetBrains Mono', monospace; }
-.muted { color: #888; font-size: 12px; }
-.tx-head { display: flex; flex-direction: column; gap: 6px; }
-.title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.k { font-family: 'JetBrains Mono', monospace; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #777; }
-.pill { font-family: 'JetBrains Mono', monospace; font-size: 10px; text-transform: uppercase; padding: 3px 8px; border: 1px solid; }
-.pill.ok { background: #EAF7EC; border-color: #2E7D32; color: #1B5E20; }
-.pill.pending { background: #FFF6E5; border-color: #FF9800; color: #8A5300; }
-.pill.bad { background: #FDECEA; border-color: #C62828; color: #B71C1C; }
-.pill.unknown { background: #F5F5F5; border-color: #BDBDBD; color: #555; }
+.muted { color: #6B6B6B; font-size: 12px; margin: 0; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.tx-head { position: relative; display: flex; flex-direction: column; gap: 4px; padding: 9px 10px 9px 12px; background: var(--s-bg); border-left: 3px solid var(--s); border-radius: 6px; }
 .sig { display: flex; align-items: flex-start; gap: 8px; }
-.sig code { flex: 1; min-width: 0; font-size: 12px; font-weight: 700; line-height: 1.45; overflow-wrap: anywhere; user-select: all; }
-.copy { flex: none; border: 1px solid #000; background: #FFF; font: inherit; font-size: 11px; padding: 3px 8px; cursor: pointer; }
-.copy:hover { background: #000; color: #FFF; }
-.notice { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; font-size: 12px; border: 1px solid; }
-.notice.bad { background: #FDECEA; border-color: #C62828; color: #B71C1C; }
-.notice.warn { background: #FFF6E5; border-color: #FF9800; color: #8A5300; }
-.card { border: 1px solid #E0E0E0; padding: 11px; display: flex; flex-direction: column; gap: 8px; }
-.chain-card { border: 2px solid #000; box-shadow: 4px 4px 0 #000; }
-h4 { font-family: 'JetBrains Mono', monospace; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; display: flex; justify-content: space-between; gap: 8px; margin: 0; }
-h4 small { text-transform: none; letter-spacing: 0; color: #999; font-weight: 400; }
-.row-link { display: flex; align-items: center; gap: 8px; border: 1px solid #000; background: #FFF; padding: 7px 9px; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
-.row-link:hover { background: #FFF3EE; border-color: #FF5722; }
-.row-link .lbl { font-weight: 700; }
-.row-link .go { margin-left: auto; color: #FF5722; font-weight: 700; white-space: nowrap; }
-/* the anchoring path, drawn as a short chain */
-.path { list-style: none; margin: 0; padding: 0 0 0 4px; display: flex; flex-direction: column; font-size: 12px; }
-.path li { position: relative; display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; padding: 4px 0 4px 16px; min-width: 0; }
-.path li::before { content: ''; position: absolute; left: 0; top: 9px; width: 8px; height: 8px; background: #000; }
-.path li:not(:last-child)::after { content: ''; position: absolute; left: 3.5px; top: 17px; bottom: -9px; border-left: 1px solid #000; }
-.path li:last-child::before { background: #FF5722; }
-.path .step { color: #777; }
+.sig code { flex: 1; min-width: 0; font-size: 11.5px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; user-select: all; }
+.copy { flex: none; width: 26px; height: 26px; display: inline-grid; place-items: center; border: 1px solid #D7D7D7; border-radius: 6px; background: #FFF; color: #161616; cursor: pointer; padding: 0; }
+.copy:hover { border-color: #161616; }
+.sub { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 10.5px; color: #6B6B6B; }
+.notice { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; font-size: 12px; line-height: 1.4; border-left: 3px solid; border-radius: 6px; }
+.notice.bad { background: var(--bad-bg); border-color: var(--bad); color: var(--bad); }
+.notice.warn { background: var(--wait-bg); border-color: var(--wait); color: #7A4F10; }
+.problem { display: flex; align-items: flex-start; gap: 6px; }
+.problem svg { flex: none; margin-top: 2px; }
+.card { border: 1px solid #E8E8E8; border-radius: 8px; padding: 11px 12px; display: flex; flex-direction: column; gap: 9px; }
+h4 { font-family: 'JetBrains Mono', monospace; font-size: 9.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: #6B6B6B; margin: 0; }
+.row-link { display: flex; align-items: center; gap: 8px; border: 1px solid #E8E8E8; border-left: 3px solid var(--s); border-radius: 6px; background: var(--s-bg);
+  padding: 7px 9px; font: inherit; font-size: 12px; color: #161616; cursor: pointer; text-align: left; }
+.row-link:hover { border-color: #D4531F; border-left-color: var(--s); }
+.row-link .lbl { font-weight: 600; }
+.row-link .go { margin-left: auto; color: #6B6B6B; flex: none; }
+.row-link:hover .go { color: #D4531F; }
+/* the anchoring path, drawn as a short chain; the last node is this transaction, in its state's colour */
+.path { list-style: none; margin: 0; padding: 0 0 0 2px; display: flex; flex-direction: column; font-size: 12px; }
+.path li { position: relative; display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px; padding: 4px 0 4px 16px; min-width: 0; line-height: 1.4; }
+.path li::before { content: ''; position: absolute; left: 0; top: 9px; width: 7px; height: 7px; background: #161616; border-radius: 1px; }
+.path li:not(:last-child)::after { content: ''; position: absolute; left: 3px; top: 16px; bottom: -9px; border-left: 1px solid #D7D7D7; }
+.path li.last::before { background: var(--s); border-radius: 50%; }
+.path .step { color: #6B6B6B; }
 .path code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.checks { list-style: none; margin: 0; padding: 8px 0 0; border-top: 1px solid #EEE; display: flex; flex-direction: column; gap: 4px; font-size: 12px; line-height: 1.4; }
-.checks li { display: flex; gap: 8px; }
-.checks i { flex: none; width: 16px; height: 16px; display: inline-grid; place-items: center; font-style: normal; font-size: 10px; font-weight: 700; color: #FFF; }
-.checks .ok i { background: #2E7D32; }
-.checks .bad i { background: #C62828; }
-.checks .unknown i { background: #BDBDBD; }
-.checks .bad { color: #B71C1C; }
 .memo { display: flex; flex-direction: column; gap: 8px; }
-.memo-text { margin: 0; font-size: 11px; line-height: 1.6; background: #FAFAFA; border: 1px solid #EEE; padding: 7px 8px; overflow-wrap: anywhere; }
+.memo-text { margin: 0; font-size: 11px; line-height: 1.6; background: #FAFAFA; border: 1px solid #F0F0F0; border-radius: 6px; padding: 7px 8px; overflow-wrap: anywhere; }
 .seg { padding: 0 1px; }
-.seg.marker { background: #000; color: #FFF; padding: 0 4px; }
-.seg.root { color: #FF5722; font-weight: 700; }
-.facts { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 4px 10px; font-size: 12px; margin: 0; }
-.facts dt { color: #777; }
+.seg.marker { background: #161616; color: #FFF; padding: 0 4px; border-radius: 2px; }
+.seg.root { font-weight: 700; }
+.facts { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 5px 10px; font-size: 12px; line-height: 1.4; margin: 0; }
+.facts dt { color: #6B6B6B; }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.tag { font-family: 'JetBrains Mono', monospace; font-size: 9px; text-transform: uppercase; padding: 1px 5px; margin-left: 6px; border: 1px solid; white-space: nowrap; }
-.tag.ok { border-color: #2E7D32; color: #1B5E20; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: #BDBDBD; display: inline-block; margin-right: 5px; }
-.dot.finalized { background: #4CAF50; }
-.dot.failed { background: #C62828; }
-.logs summary { cursor: pointer; font-family: 'JetBrains Mono', monospace; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
-.logs pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: 'JetBrains Mono', monospace; font-size: 10.5px; line-height: 1.5; background: #FAFAFA; border: 1px solid #EEE; padding: 8px; max-height: 260px; overflow: auto; }
-.foot { display: flex; gap: 8px; flex-wrap: wrap; }
-.btn { border: 2px solid #000; background: #FFF; color: #000; padding: 7px 12px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; text-decoration: none; }
-.btn:hover:not(:disabled) { background: #000; color: #FFF; }
+.facts dd.mono { font-size: 11px; }
+.logs summary { cursor: pointer; font-family: 'JetBrains Mono', monospace; font-size: 9.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: #6B6B6B; }
+.logs pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: 'JetBrains Mono', monospace; font-size: 10.5px; line-height: 1.5; background: #FAFAFA; border: 1px solid #F0F0F0; border-radius: 6px; padding: 8px; max-height: 260px; overflow: auto; }
+.foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.btn { border: 1px solid #D7D7D7; border-radius: 6px; background: #FFF; color: #161616; padding: 6px 11px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+.btn:hover:not(:disabled) { border-color: #161616; }
 .btn:disabled { opacity: .6; cursor: progress; }
-.note { margin: 0; line-height: 1.45; }
 </style>

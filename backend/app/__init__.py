@@ -74,6 +74,16 @@ def create_app(config_class=Config):
     project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
     audit_roots = [Config.OASIS_SIMULATION_DATA_DIR, os.path.join(project_root, '.local', 'test-app', 'runs')]
     app.register_blueprint(create_audit_blueprint(audit_roots), url_prefix='/api/audit')
+    # One OpenAI-compatible endpoint for every model call: OpenRouter free models, else local
+    from .api.llm_gateway import create_llm_gateway_blueprint
+    app.register_blueprint(create_llm_gateway_blueprint(), url_prefix='/llm')
+    # Landing page: grill the prompt, research the web, write the brief
+    from .api.research import research_bp
+    app.register_blueprint(research_bp, url_prefix='/api/research')
+    from .api.settings import settings_bp
+    app.register_blueprint(settings_bp, url_prefix='/api/settings')
+    from .api.history import history_bp
+    app.register_blueprint(history_bp, url_prefix='/api/history')
 
     # Health check
     @app.route('/health')

@@ -3,100 +3,20 @@
     <!-- Top Control Bar -->
     <div class="control-bar">
       <div class="status-group">
-        <!-- Twitter platform progress -->
-        <div class="platform-status twitter" :class="{ active: runStatus.twitter_running, completed: runStatus.twitter_completed }">
-          <div class="platform-header">
-            <svg class="platform-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-            </svg>
-            <span class="platform-name">Info Plaza</span>
-            <span v-if="runStatus.twitter_completed" class="status-badge">
-              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3">
-                <polyline points="20 6 9 17 4 12"></polyline>
-              </svg>
-            </span>
-          </div>
-          <div class="platform-stats">
-            <span class="stat">
-              <span class="stat-label">ROUND</span>
-              <span class="stat-value mono">{{ runStatus.twitter_current_round || 0 }}<span class="stat-total">/{{ runStatus.total_rounds || maxRounds || '-' }}</span></span>
-            </span>
-            <span class="stat">
-              <span class="stat-label">TIME</span>
-              <span class="stat-value mono">{{ twitterElapsedTime }}</span>
-            </span>
-            <span class="stat">
-              <span class="stat-label">ACTS</span>
-              <span class="stat-value mono">{{ runStatus.twitter_actions_count || 0 }}</span>
-            </span>
-          </div>
-          <!-- Available actions tooltip -->
-          <div class="actions-tooltip">
-            <div class="tooltip-title">Available Actions</div>
-            <div class="tooltip-actions">
-              <span class="tooltip-action">POST</span>
-              <span class="tooltip-action">LIKE</span>
-              <span class="tooltip-action">REPOST</span>
-              <span class="tooltip-action">QUOTE</span>
-              <span class="tooltip-action">FOLLOW</span>
-              <span class="tooltip-action">IDLE</span>
-            </div>
-          </div>
-        </div>
-        
-        <!-- Reddit platform progress -->
-        <div class="platform-status reddit" :class="{ active: runStatus.reddit_running, completed: runStatus.reddit_completed }">
-          <div class="platform-header">
-            <svg class="platform-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
-            </svg>
-            <span class="platform-name">Topic Community</span>
-            <span v-if="runStatus.reddit_completed" class="status-badge">
-              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3">
-                <polyline points="20 6 9 17 4 12"></polyline>
-              </svg>
-            </span>
-          </div>
-          <div class="platform-stats">
-            <span class="stat">
-              <span class="stat-label">ROUND</span>
-              <span class="stat-value mono">{{ runStatus.reddit_current_round || 0 }}<span class="stat-total">/{{ runStatus.total_rounds || maxRounds || '-' }}</span></span>
-            </span>
-            <span class="stat">
-              <span class="stat-label">TIME</span>
-              <span class="stat-value mono">{{ redditElapsedTime }}</span>
-            </span>
-            <span class="stat">
-              <span class="stat-label">ACTS</span>
-              <span class="stat-value mono">{{ runStatus.reddit_actions_count || 0 }}</span>
-            </span>
-          </div>
-          <!-- Available actions tooltip -->
-          <div class="actions-tooltip">
-            <div class="tooltip-title">Available Actions</div>
-            <div class="tooltip-actions">
-              <span class="tooltip-action">POST</span>
-              <span class="tooltip-action">COMMENT</span>
-              <span class="tooltip-action">LIKE</span>
-              <span class="tooltip-action">DISLIKE</span>
-              <span class="tooltip-action">SEARCH</span>
-              <span class="tooltip-action">TREND</span>
-              <span class="tooltip-action">FOLLOW</span>
-              <span class="tooltip-action">MUTE</span>
-              <span class="tooltip-action">REFRESH</span>
-              <span class="tooltip-action">IDLE</span>
-            </div>
-          </div>
+        <div class="run-status" :class="{ active: runStatus.twitter_running || runStatus.reddit_running, completed: runStatus.twitter_completed && runStatus.reddit_completed }">
+          <span class="rs-item"><span class="rs-k">Round</span><span class="rs-v mono">{{ currentRound }}<span class="stat-total">/{{ runStatus.total_rounds || maxRounds || '-' }}</span></span></span>
+          <span class="rs-item"><span class="rs-k">Simulated</span><span class="rs-v mono">{{ twitterElapsedTime }}</span></span>
+          <span class="rs-item"><span class="rs-k">Actions</span><span class="rs-v mono">{{ (runStatus.twitter_actions_count || 0) + (runStatus.reddit_actions_count || 0) }}</span></span>
         </div>
       </div>
 
       <div v-if="viewingPast" class="action-controls"><span class="past-label">Earlier run · read-only</span></div>
       <div v-else class="action-controls">
         <button v-if="phase === 1" class="action-btn ghost" :disabled="isStopping" title="Stop the run; recorded decisions stay on chain" @click="handleStopSimulation">
-          {{ isStopping ? 'Stopping…' : '■ Stop' }}
+          <template v-if="isStopping">Stopping...</template><template v-else><PhStop :size="14" weight="fill" /> Stop</template>
         </button>
         <button v-else class="action-btn ghost" :disabled="isStarting" title="Run the simulation again from round 0" @click="confirmRestart">
-          ↻ Restart
+          <PhArrowsClockwise :size="14" /> Restart
         </button>
         <button
           class="action-btn primary"
@@ -105,31 +25,20 @@
         >
           <span v-if="isGeneratingReport" class="loading-spinner-small"></span>
           {{ isGeneratingReport ? $t('step3.generatingReportBtn') : $t('step3.startGenerateReportBtn') }}
-          <span v-if="!isGeneratingReport" class="arrow-icon">→</span>
+          <PhArrowRight v-if="!isGeneratingReport" :size="14" />
         </button>
       </div>
     </div>
 
     <!-- Main Content: Dual Timeline -->
-    <div class="main-content-area" ref="scrollContainer">
+    <div class="main-content-area" ref="scrollContainer" @scroll="onFeedScroll">
       <!-- Timeline Header -->
       <div class="timeline-header" v-if="allActions.length > 0">
         <div class="timeline-stats">
-          <span class="total-count">TOTAL EVENTS: <span class="mono">{{ allActions.length }}</span></span>
-          <span class="platform-breakdown">
-            <span class="breakdown-item twitter">
-              <svg class="mini-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-              <span class="mono">{{ twitterActionsCount }}</span>
-            </span>
-            <span class="breakdown-divider">/</span>
-            <span class="breakdown-item reddit">
-              <svg class="mini-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
-              <span class="mono">{{ redditActionsCount }}</span>
-            </span>
-          </span>
+          <span class="total-count">{{ allActions.length }} events</span>
         </div>
       </div>
-      
+
       <!-- What the feed is filtered to (shared focus: graph, run bar, inspector) -->
       <div v-if="focus.agentId || focusRound != null" class="focus-filter">
         <span>Showing
@@ -140,20 +49,16 @@
       <p v-if="pastNotice" class="past-notice">{{ pastNotice }}</p>
 
       <!-- Timeline Feed -->
-      <div class="timeline-feed">
-        <div class="timeline-axis"></div>
-        
+      <div class="timeline-feed chat">
+
         <TransitionGroup name="timeline-item">
           <div 
-            v-for="action in visibleActions" 
+            v-for="action in chatActions" 
             :key="action._uniqueId || action.id || `${action.timestamp}-${action.agent_id}`" 
             class="timeline-item"
-            :class="action.platform"
+            :class="[action._side, { cont: action._cont }]"
           >
-            <div class="timeline-marker">
-              <div class="marker-dot"></div>
-            </div>
-            
+
             <div
               class="timeline-card"
               :class="{ traced: !!traces.get(action._uniqueId), selected: !!focus.eventId && traces.get(action._uniqueId)?.event_id === focus.eventId }"
@@ -166,15 +71,11 @@
             >
               <div class="card-header">
                 <button class="agent-info" type="button" title="This agent's decisions on chain" @click.stop="openAgentTrail(action)">
-                  <div class="avatar-placeholder">{{ (action.agent_name || 'A')[0] }}</div>
+                  <div class="avatar-placeholder">{{ initials(action.agent_name) }}</div>
                   <span class="agent-name">{{ action.agent_name }}</span>
                 </button>
                 
                 <div class="header-meta">
-                  <div class="platform-indicator">
-                    <svg v-if="action.platform === 'twitter'" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-                    <svg v-else viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
-                  </div>
                   <div class="action-badge" :class="getActionTypeClass(action.action_type)">
                     {{ getActionTypeLabel(action.action_type) }}
                   </div>
@@ -284,7 +185,7 @@
               </div>
 
               <div class="card-footer">
-                <span class="time-tag">R{{ action.round_num }} • {{ formatActionTime(action.timestamp) }}</span>
+                <span class="time-tag"><span>R{{ action.round_num }}</span><span>{{ formatActionTime(action.timestamp) }}</span></span>
                 <span v-if="traces.get(action._uniqueId)" class="chain-tags">
                   <StanceMeter v-if="traces.get(action._uniqueId).annotation" compact :value="traces.get(action._uniqueId).annotation.stance" />
                   <span class="chain-chip" :class="traces.get(action._uniqueId).block?.state || 'pending'">
@@ -307,19 +208,6 @@
       </div>
     </div>
 
-    <!-- Bottom Info / Logs -->
-    <div class="system-logs">
-      <div class="log-header">
-        <span class="log-title">SIMULATION MONITOR</span>
-        <span class="log-id">{{ simulationId || 'NO_SIMULATION' }}</span>
-      </div>
-      <div class="log-content" ref="logContent">
-        <div class="log-line" v-for="(log, idx) in systemLogs" :key="idx">
-          <span class="log-time">{{ log.time }}</span>
-          <span class="log-msg">{{ log.msg }}</span>
-        </div>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -337,6 +225,7 @@ import { generateReport } from '../api/report'
 import { blockRound, clearFocus, focusOf, setFocus, useAuditTrail } from '../composables/auditTrail'
 import { peekRunActions } from '../api/audit'
 import StanceMeter from './chain/StanceMeter.vue'
+import { PhArrowRight, PhArrowsClockwise, PhStop } from '@phosphor-icons/vue'
 
 const { t } = useI18n()
 
@@ -363,6 +252,7 @@ const isStarting = ref(false)
 const isStopping = ref(false)
 const startError = ref(null)
 const runStatus = ref({})
+const currentRound = computed(() => Math.max(runStatus.value.twitter_current_round || 0, runStatus.value.reddit_current_round || 0))
 const allActions = ref([]) // All actions (accumulated incrementally)
 const actionIds = ref(new Set()) // Action IDs seen, for de-duplication
 const scrollContainer = ref(null)
@@ -395,6 +285,44 @@ const focusRound = computed(() => {
 const visibleActions = computed(() => allActions.value.filter(a =>
   (!focus.value.agentId || String(a.agent_id) === focus.value.agentId) &&
   (focusRound.value == null || a.round_num === focusRound.value)))
+// Chat order: oldest first; the side flips whenever the speaker changes
+const chatActions = computed(() => {
+  const list = [...visibleActions.value].sort((a, b) => String(a.timestamp).localeCompare(String(b.timestamp)))
+  let side = 'left'
+  let prev = null
+  return list.map(a => {
+    const same = prev !== null && a.agent_id === prev
+    if (prev !== null && !same) side = side === 'left' ? 'right' : 'left'
+    prev = a.agent_id
+    return { ...a, _side: side, _cont: same }
+  })
+})
+const initials = name => {
+  const words = String(name || 'A').split(/\s+/).filter(w => /^[A-Za-z0-9]/.test(w))
+  return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] || 'A').slice(0, 2)).toUpperCase()
+}
+// Follow new messages while the reader is at the bottom of the chat
+const stickToBottom = ref(true)
+const onFeedScroll = () => {
+  const el = scrollContainer.value
+  if (el) stickToBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 140
+}
+const pinToBottom = () => {
+  if (stickToBottom.value && !focus.value.eventId && scrollContainer.value) {
+    scrollContainer.value.scrollTop = scrollContainer.value.scrollHeight
+  }
+}
+watch(() => chatActions.value.length, async () => { await nextTick(); pinToBottom() })
+// Messages grow after they appear (the "why" line and block tag load later): stay pinned while they do
+let feedObserver = null
+onMounted(() => {
+  const feed = scrollContainer.value?.querySelector('.timeline-feed')
+  if (feed && typeof ResizeObserver !== 'undefined') {
+    feedObserver = new ResizeObserver(pinToBottom)
+    feedObserver.observe(feed)
+  }
+})
+onUnmounted(() => feedObserver?.disconnect())
 const openTrace = action => {
   const decision = traces.value.get(action._uniqueId)
   if (decision) setFocus(props.simulationId, { eventId: decision.event_id })
@@ -542,7 +470,7 @@ const doStartSimulation = async () => {
         addLog(t('log.oldSimCleared'))
       }
       addLog(t('log.engineStarted'))
-      addLog(`  ├─ PID: ${res.data.process_pid || '-'}`)
+      addLog(`  PID: ${res.data.process_pid || '-'}`)
       
       phase.value = 1
       runStatus.value = res.data
@@ -804,15 +732,6 @@ const handleNextStep = async () => {
   }
 }
 
-// Scroll log to bottom
-const logContent = ref(null)
-watch(() => props.systemLogs?.length, () => {
-  nextTick(() => {
-    if (logContent.value) {
-      logContent.value.scrollTop = logContent.value.scrollHeight
-    }
-  })
-})
 
 // Show an existing run instead of wiping it: opening or refreshing this page used to
 // force-restart the simulation. Step 2 asks for a fresh run with ?restart=1.
@@ -1500,4 +1419,36 @@ button.agent-info:hover .agent-name { text-decoration: underline; }
   animation: spin 0.8s linear infinite;
   margin-right: 6px;
 }
+
+/* --- Run status: one line for both worlds --- */
+.run-status { display: flex; align-items: center; gap: 18px; padding: 8px 14px; border: 1px solid #E8E8E8; border-radius: 10px; background: #FFF; }
+.run-status.active { border-color: #161616; }
+.rs-item { display: flex; align-items: baseline; gap: 6px; }
+.rs-k { font: 500 10.5px 'JetBrains Mono', monospace; letter-spacing: 0.06em; text-transform: uppercase; color: #8A8A8A; }
+.rs-v { font-size: 14px; font-weight: 600; color: #161616; }
+.action-btn { display: inline-flex; align-items: center; gap: 6px; }
+
+/* --- The feed as a chat --- */
+.timeline-feed.chat { padding: 20px 20px 32px; max-width: 860px; display: flex; flex-direction: column; }
+.timeline-feed.chat .timeline-item { display: flex; margin: 0; padding: 0; width: 100%; }
+.timeline-feed.chat .timeline-item.left { justify-content: flex-start; }
+.timeline-feed.chat .timeline-item.right { justify-content: flex-end; }
+.timeline-feed.chat .timeline-item + .timeline-item { margin-top: 16px; }
+.timeline-feed.chat .timeline-item.cont { margin-top: 6px; }
+.timeline-feed.chat .timeline-card {
+  width: auto; max-width: 76%; min-width: 44%; margin: 0;
+  border-radius: 18px; padding: 12px 14px 10px; border: 1px solid #E6E6E6; background: #FFF;
+  box-shadow: 0 10px 24px -14px rgba(22, 22, 22, 0.32), 0 1px 0 rgba(22, 22, 22, 0.03);
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s, border-color 0.2s;
+}
+.timeline-feed.chat .timeline-item.left .timeline-card { border-bottom-left-radius: 6px; }
+.timeline-feed.chat .timeline-item.right .timeline-card { border-bottom-right-radius: 6px; background: #F5F5F3; }
+.timeline-feed.chat .timeline-card:hover { transform: translateY(-2px); z-index: 3; box-shadow: 0 16px 30px -16px rgba(22, 22, 22, 0.4); }
+.timeline-feed.chat .timeline-card.traced:hover { box-shadow: 0 16px 30px -16px rgba(22, 22, 22, 0.4), 0 0 0 1px #D4531F; border-color: #D4531F; }
+.timeline-feed.chat .timeline-card.selected { border-color: #D4531F; box-shadow: 0 0 0 2px #D4531F; z-index: 3; }
+.timeline-feed.chat .card-header { margin-bottom: 6px; padding-bottom: 0; border-bottom: 0; align-items: center; }
+.timeline-feed.chat .avatar-placeholder { width: 26px; height: 26px; font: 600 10.5px 'JetBrains Mono', monospace; letter-spacing: 0.02em; }
+.timeline-feed.chat .timeline-item.right .avatar-placeholder { background: #D4531F; }
+.timeline-feed.chat .card-footer { margin-top: 8px; }
+.time-tag { display: inline-flex; gap: 8px; }
 </style>

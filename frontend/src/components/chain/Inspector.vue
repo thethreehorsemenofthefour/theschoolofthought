@@ -1,6 +1,13 @@
 <template>
   <Transition name="dock">
-    <aside v-if="inspector.open && sim" class="inspector" :class="{ wide: inspector.wide }" aria-label="Solana audit inspector">
+    <aside v-if="inspector.open && sim" class="inspector" aria-label="Solana audit inspector">
+      <!-- drag the left edge to resize; double-click resets -->
+      <div class="resize" :class="{ on: resizing }" role="separator" aria-orientation="vertical" aria-label="Resize the inspector"
+           :aria-valuenow="width" :aria-valuemin="MIN_W" :aria-valuemax="maxW" tabindex="0" title="Drag to resize · double-click to reset"
+           @pointerdown="startResize" @dblclick="resetWidth" @keydown="onResizeKey">
+        <span class="grip"></span>
+      </div>
+
       <!-- breadcrumb: widen the focus by clicking a level -->
       <header class="bar">
         <nav class="crumbs" aria-label="Focus">
@@ -8,34 +15,33 @@
             {{ runs.isCurrent.value ? 'This run' : 'Earlier run' }}
           </button>
           <template v-if="focus.agentId">
-            <span class="sep">›</span>
+            <PhCaretRight class="sep" :size="12" />
             <button type="button" class="crumb" :class="{ on: level === 'agent' }" @click="clearFocus(sim, ['batchId', 'eventId'])">
               {{ trail.agentName(focus.agentId) }}
             </button>
           </template>
           <template v-if="block">
-            <span class="sep">›</span>
+            <PhCaretRight class="sep" :size="12" />
             <button type="button" class="crumb" :class="{ on: level === 'block' }" @click="clearFocus(sim, ['eventId'])">
               {{ blockName(block) }}
             </button>
           </template>
           <template v-if="focus.eventId">
-            <span class="sep">›</span>
+            <PhCaretRight class="sep" :size="12" />
             <button type="button" class="crumb" :class="{ on: level === 'record' }" @click="clearFocus(sim, [])">
               {{ decision ? decision.action.replace('_', ' ').toLowerCase() : 'record' }}
             </button>
           </template>
           <template v-if="focus.tx">
-            <span class="sep">›</span>
+            <PhCaretRight class="sep" :size="12" />
             <span class="crumb on">transaction</span>
           </template>
         </nav>
-        <button type="button" class="icon" :title="inspector.wide ? 'Narrower' : 'Wider'" @click="inspector.wide = !inspector.wide">{{ inspector.wide ? '⇥' : '⇤' }}</button>
-        <button type="button" class="icon" title="Close" @click="closeInspector">✕</button>
+        <button type="button" class="icon" title="Close" aria-label="Close" @click="closeInspector"><PhX :size="14" /></button>
       </header>
 
-      <div class="body">
-        <p v-if="!trail.hasTrail.value" class="muted">No audit trail for this run yet. Records appear as agents act; each round closes into a block on Solana.</p>
+      <div ref="bodyEl" class="body">
+        <p v-if="!trail.hasTrail.value" class="muted">No audit trail yet. Each round closes into a block on Solana.</p>
 
         <!-- ================= transaction ================= -->
         <TxDetail v-else-if="level === 'tx'" :simulation-id="sim" :signature="focus.tx" />
@@ -47,104 +53,114 @@
               <button type="button" class="agent-link" @click="setFocus(sim, { agentId: String(decision.agent_id), eventId: null, batchId: null })">
                 <span class="avatar">{{ (trail.agentName(decision.agent_id) || 'A')[0] }}</span>{{ trail.agentName(decision.agent_id) }}
               </button>
-              <span class="chip">{{ worldName(decision.platform) }}</span>
-              <span class="chip">R{{ decision.round }}</span>
-              <span class="chip dark">{{ decision.action }}</span>
+              <span class="who-meta mono">
+                <component :is="actionIcon(decision.action)" :size="12" />{{ actionWord(decision.action) }}<i>·</i>{{ worldName(decision.platform) }}<i>·</i>R{{ decision.round }}
+              </span>
             </section>
             <p v-if="decision.content" class="quote">{{ decision.content }}</p>
             <section class="card">
-              <h4>Why <small>{{ decision.summary_source === 'system' ? 'system event' : 'stated by the agent' }}</small></h4>
+              <h4>Why <small v-if="decision.summary_source === 'system'">system event</small></h4>
               <p class="lead">{{ decision.decision_summary }}</p>
-              <ul v-if="decision.selection_reasons?.length" class="ticks"><li v-for="r in decision.selection_reasons" :key="r">{{ r }}</li></ul>
+              <ul v-if="decision.selection_reasons?.length" class="dots"><li v-for="r in decision.selection_reasons" :key="r">{{ r }}</li></ul>
               <template v-if="decision.salient_observations?.length">
                 <h5>Noticed</h5>
                 <ul class="dots"><li v-for="o in decision.salient_observations" :key="o">{{ o }}</li></ul>
               </template>
               <details v-if="detail?.reasoning" class="raw-box">
-                <summary>Exposed reasoning · {{ detail.reasoning.chars }} chars, kept off-chain (hash anchored)</summary>
+                <summary title="Kept off-chain; only its hash is anchored">Reasoning · {{ detail.reasoning.chars }} chars · off-chain</summary>
                 <pre>{{ detail.reasoning.text }}</pre>
               </details>
             </section>
             <section v-if="decision.annotation" class="card">
-              <h4>Observer tags <small>{{ decision.annotation.model }}</small></h4>
+              <h4 :title="`Observer model: ${decision.annotation.model}`">Observer tags</h4>
               <StanceMeter :value="decision.annotation.stance" />
               <ul class="dots"><li v-for="p in decision.annotation.main_points" :key="p">{{ p }}</li></ul>
-              <div v-if="decision.annotation.assumptions?.length" class="assumptions">
-                <span class="k">Relies on</span>
-                <span v-for="a in decision.annotation.assumptions" :key="a" class="assumption"><b>{{ a }}</b>{{ assumptionText(a) }}</span>
-              </div>
+              <ul v-if="decision.annotation.assumptions?.length" class="assumption-list plain">
+                <li v-for="a in decision.annotation.assumptions" :key="a"><b class="mono">{{ a }}</b><span class="t">{{ assumptionText(a) }}</span></li>
+              </ul>
             </section>
           </template>
           <section v-if="decision && reactionsOf(decision.event_id).length" class="card">
-            <h4>Who it affected <small>{{ cascadeSize(decision.event_id) }} reactions downstream</small></h4>
+            <h4 :title="`${cascadeSize(decision.event_id)} reactions downstream`">Affected <small class="mono">{{ cascadeSize(decision.event_id) }}</small></h4>
             <InfluenceTree :simulation-id="sim" :roots="reactionsOf(decision.event_id)" />
           </section>
           <section v-if="detail && !decision" class="card">
             <h4>{{ detail.record.kind.replace('_', ' ') }}</h4>
             <p class="lead">{{ recordLine(detail.record) }}</p>
             <button v-if="parentDecision" type="button" class="row-link" @click="setFocus(sim, { eventId: parentDecision.event_id })">
-              ↖ belongs to {{ trail.agentName(parentDecision.agent_id) }}'s {{ parentDecision.action }}
+              <PhArrowUpLeft :size="13" />{{ trail.agentName(parentDecision.agent_id) }} · {{ actionWord(parentDecision.action) }}
             </button>
           </section>
           <p v-if="!decision && !detail" class="muted">Loading record…</p>
 
-          <section class="card chain-card">
+          <section class="card">
             <h4>On Solana</h4>
             <template v-if="anchorBlock">
-              <button type="button" class="row-link block-link" @click="setFocus(sim, { batchId: anchorBlock.batch_id, eventId: null })">
-                <b class="mono">#{{ pad(anchorBlock.index) }}</b> {{ blockName(anchorBlock) }} · <i class="dot" :class="anchorBlock.state"></i>{{ anchorBlock.state }}
+              <button type="button" class="row-link state-link" :class="`s-${anchorState}`" :title="`${STATE_TEXT[anchorState]} · open the block`"
+                      @click="setFocus(sim, { batchId: anchorBlock.batch_id, eventId: null })">
+                <b class="mono">#{{ pad(anchorBlock.index) }}</b>{{ blockName(anchorBlock) }}<PhArrowRight class="go" :size="13" />
               </button>
               <BlockTree v-if="anchorFull" :leaves="anchorFull.leaves || []" :selected-id="focus.eventId" :agent-name="trail.agentName"
                          @select="id => setFocus(sim, { eventId: id })" />
               <dl class="facts">
-                <dt>record id</dt><dd class="mono" :title="focus.eventId">{{ short(focus.eventId, 10) }}</dd>
+                <dt>record</dt><dd class="mono" :title="focus.eventId">{{ short(focus.eventId, 10) }}</dd>
                 <dt>Merkle root</dt><dd class="mono" :title="anchorBlock.root">{{ short(anchorBlock.root, 10) }}</dd>
-                <template v-if="detail?.proof"><dt>proof</dt><dd class="mono">leaf {{ detail.proof.leaf_index + 1 }} of {{ detail.proof.leaf_count }} · {{ detail.proof.steps.length }} steps</dd></template>
+                <template v-if="detail?.proof"><dt>proof</dt><dd class="mono">leaf {{ detail.proof.leaf_index + 1 }}/{{ detail.proof.leaf_count }} · {{ detail.proof.steps.length }} steps</dd></template>
                 <template v-if="anchorTx">
                   <dt>transaction</dt>
-                  <dd><button type="button" class="tx-link mono" title="Open the transaction" @click="setFocus(sim, { tx: anchorTx.signature })">{{ short(anchorTx.signature, 8) }} →</button>
-                    <span v-if="anchorTx.slot" class="muted"> slot {{ anchorTx.slot }}</span></dd>
+                  <dd class="tx-cell" :class="`s-${anchorTxState}`">
+                    <i class="dot" :title="STATE_TEXT[anchorTxState]"></i>
+                    <button type="button" class="tx-link mono" title="Open the transaction" @click="setFocus(sim, { tx: anchorTx.signature })">{{ short(anchorTx.signature, 8) }}<PhArrowRight :size="12" /></button>
+                    <span v-if="anchorTx.slot" class="muted mono">slot {{ anchorTx.slot }}</span>
+                  </dd>
                 </template>
               </dl>
               <button type="button" class="btn primary" :disabled="verifying" @click="verify">{{ verifying ? 'Checking on Solana…' : 'Verify on Solana' }}</button>
               <div v-if="verdict" class="verdict" :class="verdict.status">
                 <strong>{{ verdictTitle }}</strong>
                 <span v-if="verdict.reason">{{ verdict.reason }}</span>
-                <span v-else-if="verdict.status === 'verified'">Record hash → Merkle proof → root in a finalized memo transaction.</span>
+                <span v-else-if="verdict.status === 'verified'" class="flow-line">record hash <PhArrowRight :size="11" /> Merkle proof <PhArrowRight :size="11" /> root in the memo transaction</span>
               </div>
             </template>
-            <p v-else class="muted">Not in a block yet: it is sealed when its round closes.</p>
+            <p v-else class="muted">Sealed into a block when its round closes.</p>
           </section>
         </template>
 
         <!-- ================= block ================= -->
         <template v-else-if="level === 'block'">
-          <section class="block-head">
+          <section class="block-head" :class="`s-${blockState(block)}`" :title="blockTitle(block)">
             <span class="big mono">#{{ pad(block.index) }}</span>
-            <div>
+            <div class="bh-main">
               <div class="lbl">{{ block.label }}</div>
-              <div class="muted"><i class="dot" :class="block.state"></i>{{ block.state }} · {{ block.record_count }} records · {{ block.mode }} anchoring</div>
+              <div class="sub mono">{{ block.record_count }} records · {{ block.kinds?.decision || 0 }} decisions</div>
             </div>
+            <StanceMeter v-if="block.avg_stance != null" compact :value="block.avg_stance" />
           </section>
           <section class="card">
-            <h4>Merkle tree <small>{{ focus.agentId ? `${trail.agentName(focus.agentId)}'s records in orange` : 'click a leaf' }}</small></h4>
+            <h4>Merkle tree <small v-if="focus.agentId" class="agent-key"><i class="sw accent"></i>{{ trail.agentName(focus.agentId) }}</small></h4>
             <BlockTree :leaves="block.leaves || []" :is-hot="belongs" :dim-others="!!focus.agentId" :agent-name="trail.agentName"
                        @select="id => setFocus(sim, { eventId: id })" />
             <dl class="facts">
               <dt>Merkle root</dt><dd class="mono" :title="block.root">{{ short(block.root, 12) }}</dd>
               <template v-for="t in block.transactions" :key="t.signature">
-                <dt>transaction</dt><dd><button type="button" class="tx-link mono" title="Open the transaction" @click="setFocus(sim, { tx: t.signature })">{{ short(t.signature, 8) }} →</button>
-                  <span class="muted"> {{ t.state }}{{ t.slot ? ` · slot ${t.slot}` : '' }}</span></dd>
+                <dt>transaction</dt>
+                <dd class="tx-cell" :class="`s-${txState(t.state)}`">
+                  <i class="dot" :title="STATE_TEXT[txState(t.state)]"></i>
+                  <button type="button" class="tx-link mono" title="Open the transaction" @click="setFocus(sim, { tx: t.signature })">{{ short(t.signature, 8) }}<PhArrowRight :size="12" /></button>
+                  <span v-if="t.slot" class="muted mono">slot {{ t.slot }}</span>
+                </dd>
               </template>
-              <template v-if="block.avg_stance != null"><dt>avg stance</dt><dd><StanceMeter compact :value="block.avg_stance" /></dd></template>
             </dl>
           </section>
-          <h4 class="list-h">{{ focus.agentId ? `${trail.agentName(focus.agentId)} in this block` : 'Records in this block' }}</h4>
+          <h4 class="list-h">{{ focus.agentId ? trail.agentName(focus.agentId) : 'Records' }} <small class="mono">{{ blockRecords.length }}</small></h4>
           <ul class="records">
             <li v-for="l in blockRecords" :key="l.id">
-              <button type="button" @click="setFocus(sim, { eventId: l.id })">
-                <span class="kind" :class="l.kind">{{ l.kind.replace('_', ' ') }}</span>
-                <span class="txt">{{ leafLine(l) }}</span>
+              <button type="button" :title="l.kind.replace('_', ' ')" @click="setFocus(sim, { eventId: l.id })">
+                <i class="sw" :class="kindClass(l.kind)"></i>
+                <span class="r-main">
+                  <span class="r-top"><b>{{ leafParts(l).who }}</b><span class="r-what mono">{{ leafParts(l).what }}</span></span>
+                  <span v-if="leafParts(l).text" class="r-text">{{ leafParts(l).text }}</span>
+                </span>
                 <StanceMeter v-if="l.kind === 'annotation' && l.stance != null" compact :value="l.stance" />
               </button>
             </li>
@@ -153,35 +169,35 @@
 
         <!-- ================= agent ================= -->
         <template v-else-if="level === 'agent'">
-          <section class="block-head">
+          <section class="agent-head">
             <span class="avatar big-avatar">{{ (trail.agentName(focus.agentId) || 'A')[0] }}</span>
-            <div>
+            <div class="bh-main">
               <div class="lbl">{{ trail.agentName(focus.agentId) }}</div>
-              <div class="muted">{{ agentList.length }} decisions on chain<span v-if="agentFailures"> · {{ agentFailures }} turns without a valid tool call</span></div>
+              <div class="sub mono">{{ agentList.length }} decisions<span v-if="agentFailures" class="bad" title="Turns without a valid tool call"> · {{ agentFailures }} failed</span></div>
             </div>
           </section>
           <section v-if="focus.entity && focus.entity.agentId === focus.agentId && focus.entity.summary" class="card">
-            <h4>Profile <small><i class="type-dot" :style="{ background: focus.entity.color }"></i>{{ focus.entity.type }} · knowledge graph</small></h4>
+            <h4>Profile <small><i class="type-dot" :style="{ background: focus.entity.color }"></i>{{ focus.entity.type }}</small></h4>
             <p class="profile">{{ focus.entity.summary }}</p>
           </section>
           <section v-if="agentRounds.length" class="card">
-            <h4>Stance by round <small>click a bar to focus that round</small></h4>
+            <h4>Stance by round</h4>
             <StanceBars :rounds="agentRounds" @pick="pickRound" />
           </section>
           <section v-if="agentAssumptions.length" class="card">
-            <h4>Assumptions it relied on</h4>
-            <div class="assumptions">
-              <span v-for="a in agentAssumptions" :key="a.id" class="assumption"><b>{{ a.id }}</b>×{{ a.n }} {{ assumptionText(a.id) }}</span>
-            </div>
+            <h4>Assumptions</h4>
+            <ul class="assumption-list">
+              <li v-for="a in agentAssumptions" :key="a.id"><b class="mono">{{ a.id }}</b><span class="n mono">×{{ a.n }}</span><span class="t">{{ assumptionText(a.id) }}</span></li>
+            </ul>
           </section>
           <section v-if="dependsOn.length || influenced.length" class="card">
-            <h4>Influence <small>what it reacted to · % of the reacting agent's decisions</small></h4>
+            <h4 title="Who it reacted to and who reacted to it · % of the reacting agent's decisions">Influence</h4>
             <div v-if="dependsOn.length" class="dep-group">
               <span class="k">Depended on</span>
               <button v-for="e in dependsOn" :key="`d${e.source}`" type="button" class="dep-row" @click="setFocus(sim, { agentId: String(e.source), eventId: null, batchId: null })">
                 <span class="name">{{ trail.agentName(e.source) }}</span>
                 <span class="dep-bar"><i :style="{ width: `${e.pct}%`, opacity: 0.2 + 0.8 * e.pct / 100 }"></i></span>
-                <span class="dep-n mono">{{ e.pct }}% · {{ e.count }}×</span>
+                <span class="dep-n mono" :title="`${e.count} reactions`">{{ e.pct }}%</span>
               </button>
             </div>
             <div v-if="influenced.length" class="dep-group">
@@ -189,54 +205,58 @@
               <button v-for="e in influenced" :key="`i${e.target}`" type="button" class="dep-row" @click="setFocus(sim, { agentId: String(e.target), eventId: null, batchId: null })">
                 <span class="name">{{ trail.agentName(e.target) }}</span>
                 <span class="dep-bar"><i :style="{ width: `${e.pct}%`, opacity: 0.2 + 0.8 * e.pct / 100 }"></i></span>
-                <span class="dep-n mono">{{ e.pct }}% · {{ e.count }}×</span>
+                <span class="dep-n mono" :title="`${e.count} reactions`">{{ e.pct }}%</span>
               </button>
             </div>
           </section>
           <section v-if="agentTopRoots.length" class="card">
-            <h4>Who its decisions affected</h4>
+            <h4>Affected</h4>
             <InfluenceTree :simulation-id="sim" :roots="agentTopRoots" :max-depth="4" />
           </section>
-          <h4 class="list-h">Its records on the chain</h4>
+          <h4 class="list-h">Chain</h4>
           <FullChain :simulation-id="sim" />
         </template>
 
         <!-- ================= run overview ================= -->
         <template v-else>
           <section class="stats">
-            <div><span class="k">Decisions</span><span class="v">{{ modelDecisions.length }}</span></div>
-            <div><span class="k">Blocks</span><span class="v">{{ chain?.blocks.length || 0 }}</span></div>
-            <div><span class="k">Finalized</span><span class="v">{{ chain?.run.finalized_records ?? 0 }}<small>/{{ chain?.run.records ?? 0 }}</small></span></div>
-            <div><span class="k">Failed turns</span><span class="v">{{ failures }}</span></div>
+            <div class="stat chain-stat" :class="`s-${runChainState}`" :title="`${finalized} of ${records} records finalized on Solana`">
+              <span class="v mono">{{ finalized }}<small>/{{ records }}</small></span>
+              <span class="k">on Solana</span>
+              <span class="meter" aria-hidden="true"><i :style="{ width: `${records ? (finalized / records) * 100 : 0}%` }"></i></span>
+            </div>
+            <div class="stat"><span class="v mono">{{ modelDecisions.length }}</span><span class="k">decisions</span></div>
+            <div class="stat"><span class="v mono">{{ chain?.blocks.length || 0 }}</span><span class="k">blocks</span></div>
+            <div class="stat" :class="{ bad: failures }" title="Turns without a valid tool call"><span class="v mono">{{ failures }}</span><span class="k">failed</span></div>
           </section>
-          <p v-if="data.question" class="question">{{ data.question }}</p>
+          <p v-if="data.question" class="question" :title="data.question">{{ data.question }}</p>
           <section v-if="runRounds.length" class="card">
-            <h4>Stance by round <small>all agents · click a bar to focus that round</small></h4>
+            <h4>Stance by round</h4>
             <StanceBars :rounds="runRounds" @pick="pickRound" />
           </section>
           <section v-if="topRoots.length" class="card">
-            <h4>Who was affected most <small>decisions with the largest reaction trees</small></h4>
-            <InfluenceTree :simulation-id="sim" :roots="topRoots" :max-depth="4" />
+            <h4 title="Decisions with the largest reaction trees">Most affected</h4>
+            <InfluenceTree flat :simulation-id="sim" :roots="topRoots" />
           </section>
           <section v-if="agentRows.length" class="card">
-            <h4>Who leans which way <small>click to focus an agent</small></h4>
+            <h4>Agents by stance</h4>
             <ul class="agents">
               <li v-for="a in agentRows" :key="a.id">
-                <button type="button" @click="setFocus(sim, { agentId: String(a.id), eventId: null, batchId: null })">
+                <button type="button" :title="`Focus ${a.name}`" @click="setFocus(sim, { agentId: String(a.id), eventId: null, batchId: null })">
                   <span class="name">{{ a.name }}</span><StanceMeter compact :value="a.stance" />
                 </button>
               </li>
             </ul>
           </section>
           <section v-if="assumptionRows.length" class="card">
-            <h4>Assumptions the agents relied on</h4>
-            <div class="assumptions">
-              <span v-for="a in assumptionRows" :key="a.id" class="assumption"><b>{{ a.id }}</b>×{{ a.n }} {{ a.text }}</span>
-            </div>
+            <h4>Assumptions</h4>
+            <ul class="assumption-list">
+              <li v-for="a in assumptionRows" :key="a.id"><b class="mono">{{ a.id }}</b><span class="n mono">×{{ a.n }}</span><span class="t">{{ a.text }}</span></li>
+            </ul>
           </section>
-          <h4 class="list-h">The chain</h4>
+          <h4 class="list-h">Chain</h4>
           <FullChain :simulation-id="sim" />
-          <router-link class="dash-link" :to="{ name: 'Chain', params: { simulationId: sim } }">Standalone chain dashboard ↗</router-link>
+          <router-link class="dash-link" :to="{ name: 'Chain', params: { simulationId: sim } }">Chain dashboard <PhArrowUpRight :size="12" /></router-link>
         </template>
       </div>
     </aside>
@@ -244,14 +264,15 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { PhArrowRight, PhArrowUpLeft, PhArrowUpRight, PhCaretRight, PhX } from '@phosphor-icons/vue'
 import { getAuditEvent, verifyEvent } from '../../api/audit'
 import {
   blockKind, blockRound, clearFocus, closeInspector, focusOf, inspector, setFocus, useAuditTrail, worldName
 } from '../../composables/auditTrail'
 import BlockTree from './BlockTree.vue'
 import FullChain from './FullChain.vue'
-import InfluenceTree from './InfluenceTree.vue'
+import InfluenceTree, { actionIcon, actionWord } from './InfluenceTree.vue'
 import StanceBars from './StanceBars.vue'
 import StanceMeter from './StanceMeter.vue'
 import TxDetail from './TxDetail.vue'
@@ -268,6 +289,88 @@ const focus = computed(() => focusOf(sim.value))
 const level = computed(() => (focus.value.tx ? 'tx' : focus.value.eventId ? 'record' : focus.value.batchId ? 'block' : focus.value.agentId ? 'agent' : 'overview'))
 const decision = computed(() => (focus.value.eventId ? trail.index.value.byId.get(focus.value.eventId) || null : null))
 const block = computed(() => (chain.value?.blocks || []).find(b => b.batch_id === focus.value.batchId) || null)
+// A new subject starts at the top of the panel (the same scroll element serves every level)
+const bodyEl = ref(null)
+watch([level, () => focus.value.eventId, () => focus.value.tx, () => (level.value === 'block' ? focus.value.batchId : null)],
+  () => nextTick(() => { if (bodyEl.value) bodyEl.value.scrollTop = 0 }))
+
+// ---- width: drag the left edge (360px to 900px or 70% of the window), remembered in this browser ----
+// It sets --inspector-width on <body>, which the docked page's margin reads (App.vue).
+const WIDTH_KEY = 'got.inspector.width'
+const MIN_W = 360
+const DEFAULT_W = 460
+const viewportW = () => document.documentElement.clientWidth || window.innerWidth
+const vw = ref(viewportW())
+const maxW = computed(() => Math.max(MIN_W, Math.min(900, Math.round(vw.value * 0.7))))
+const clampW = w => Math.min(maxW.value, Math.max(MIN_W, Math.round(w)))
+function readWidth () {
+  try {
+    const v = parseInt(localStorage.getItem(WIDTH_KEY), 10)
+    return Number.isFinite(v) ? v : DEFAULT_W
+  } catch (e) { return DEFAULT_W }
+}
+function saveWidth (w) { try { localStorage.setItem(WIDTH_KEY, String(w)) } catch (e) { /* storage unavailable */ } }
+const storedWidth = ref(readWidth())
+const width = computed(() => clampW(storedWidth.value))
+const resizing = ref(false)
+watch(width, w => document.body.style.setProperty('--inspector-width', `${w}px`), { immediate: true })
+const relayout = () => setTimeout(() => window.dispatchEvent(new Event('resize')), 30) // the graph re-measures
+const onWindowResize = () => { vw.value = viewportW() }
+onMounted(() => window.addEventListener('resize', onWindowResize))
+onBeforeUnmount(() => window.removeEventListener('resize', onWindowResize))
+
+function startResize (e) {
+  if (e.button !== 0) return
+  e.preventDefault()
+  const handle = e.currentTarget
+  try { handle.setPointerCapture(e.pointerId) } catch (err) { /* not an active pointer */ }
+  resizing.value = true
+  document.body.classList.add('inspector-resizing') // no width transitions, no text selection
+  let x = e.clientX
+  let frame = 0
+  const apply = () => { frame = 0; storedWidth.value = clampW(viewportW() - x) }
+  const move = ev => { x = ev.clientX; if (!frame) frame = requestAnimationFrame(apply) }
+  const up = () => {
+    if (frame) cancelAnimationFrame(frame)
+    apply()
+    resizing.value = false
+    document.body.classList.remove('inspector-resizing')
+    window.removeEventListener('pointermove', move)
+    window.removeEventListener('pointerup', up)
+    window.removeEventListener('pointercancel', up)
+    saveWidth(storedWidth.value)
+    relayout()
+  }
+  window.addEventListener('pointermove', move)
+  window.addEventListener('pointerup', up)
+  window.addEventListener('pointercancel', up)
+}
+function setWidth (w) {
+  storedWidth.value = clampW(w)
+  saveWidth(storedWidth.value)
+  relayout()
+}
+const resetWidth = () => setWidth(DEFAULT_W)
+function onResizeKey (e) {
+  if (e.key === 'ArrowLeft') { e.preventDefault(); setWidth(width.value + 24) }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); setWidth(width.value - 24) }
+}
+
+// ---- chain state, shown by colour (finalized green, sent amber, failed red, not on chain grey) ----
+const STATE_TEXT = { finalized: 'Finalized on Solana', sent: 'Sent, not final yet', failed: 'Transaction failed', none: 'Not on chain yet' }
+const txState = s => (s === 'finalized' ? 'finalized' : s === 'failed' || s === 'expired' ? 'failed' : s ? 'sent' : 'none')
+function blockState (b) {
+  if (!b) return 'none'
+  if (b.state === 'finalized') return 'finalized'
+  const txs = b.transactions
+  if (!txs) return b.signature ? 'sent' : 'none' // the short block info on a decision
+  if (!txs.length) return 'none'
+  return txs.every(t => txState(t.state) === 'failed') ? 'failed' : 'sent'
+}
+function blockTitle (b) {
+  const slot = b.transactions?.[0]?.slot
+  return `${STATE_TEXT[blockState(b)]}${slot ? ` · slot ${slot}` : ''} · ${b.mode} anchoring`
+}
 
 // ---- record ----
 const detail = ref(null)
@@ -286,6 +389,8 @@ const anchorFull = computed(() => {
 const anchorBlock = computed(() => anchorFull.value || decision.value?.block || null)
 const anchorTx = computed(() => anchorFull.value?.transactions?.[0] || (decision.value?.block?.signature
   ? { signature: decision.value.block.signature, url: decision.value.block.url, slot: decision.value.block.slot } : null))
+const anchorState = computed(() => blockState(anchorBlock.value))
+const anchorTxState = computed(() => (anchorTx.value?.state ? txState(anchorTx.value.state) : anchorState.value))
 const parentDecision = computed(() => {
   const id = detail.value?.record?.decision_id
   return id ? trail.index.value.byId.get(id) || null : null
@@ -316,6 +421,13 @@ const agentAssumptions = computed(() => countAssumptions(agentList.value))
 // ---- overview ----
 const modelDecisions = computed(() => (data.value.decisions || []).filter(d => d.summary_source === 'model'))
 const failures = computed(() => (data.value.capture_errors || []).filter(e => e.reason?.startsWith('Model turn returned')).length)
+const finalized = computed(() => chain.value?.run.finalized_records ?? 0)
+const records = computed(() => chain.value?.run.records ?? 0)
+const runChainState = computed(() => {
+  if (!records.value) return 'none'
+  if (finalized.value >= records.value) return 'finalized'
+  return (chain.value?.blocks || []).some(b => blockState(b) === 'failed') ? 'failed' : 'sent'
+})
 const runRounds = computed(() => roundsOf(modelDecisions.value))
 const agentRows = computed(() => {
   const by = new Map()
@@ -355,7 +467,7 @@ function cascadeSize (id, seen = new Set()) {
 const rootsBySize = ids => ids.map(id => ({ id, n: cascadeSize(id) })).filter(r => r.n > 0).sort((a, b) => b.n - a.n)
 // Roots only: decisions that are not themselves reactions, so trees do not repeat inside each other
 const reactedIds = computed(() => new Set(Object.values(influenceData.value.reactions).flat()))
-const topRoots = computed(() => rootsBySize(Object.keys(influenceData.value.reactions).filter(id => !reactedIds.value.has(id))).slice(0, 3).map(r => r.id))
+const topRoots = computed(() => rootsBySize(Object.keys(influenceData.value.reactions).filter(id => !reactedIds.value.has(id))).slice(0, 5).map(r => r.id))
 const agentTopRoots = computed(() => rootsBySize(agentList.value.map(d => d.event_id)).slice(0, 3).map(r => r.id))
 const decisionsOfAgent = id => influenceData.value.agents?.[String(id)]?.decisions || 0
 const pct = (count, total) => (total ? Math.round((count / total) * 100) : 0)
@@ -380,15 +492,21 @@ function blockName (b) {
   if (kind === 'closed') return 'Run closed'
   return b.index === 0 ? 'Setup' : `Block ${pad(b.index)}`
 }
-function leafLine (l) {
+// Leaf kinds share their colours with the Merkle tree (BlockTree) and its legend (FullChain)
+const kindClass = k => ({
+  decision: 'k-decision', outcome: 'k-outcome', outcome_unknown: 'k-outcome', annotation: 'k-annotation',
+  round_manifest: 'k-manifest', command_manifest: 'k-manifest', capture_error: 'k-error', annotation_error: 'k-error'
+}[k] || 'k-system')
+function leafParts (l) {
   const who = trail.agentName(l.agent_id ?? l.subject)
-  if (l.kind === 'decision') return `${who} · ${l.action} — ${l.summary || ''}`
-  if (l.kind === 'outcome' || l.kind === 'outcome_unknown') return `${who} · ${l.action || ''} result`
-  if (l.kind === 'annotation') return `observer tags for ${who}`
-  if (l.kind === 'round_manifest') return `${worldName(l.platform)} round ${l.round} sealed`
-  if (l.kind === 'command_manifest') return `${worldName(l.platform)} interview sealed`
-  if (l.kind === 'capture_error') return `${who} · turn rejected`
-  return l.kind.replace('_', ' ')
+  if (l.kind === 'decision') return { who, what: actionWord(l.action), text: l.summary || '' }
+  if (l.kind === 'outcome') return { who, what: `${actionWord(l.action)} · result` }
+  if (l.kind === 'outcome_unknown') return { who, what: `${actionWord(l.action)} · result unknown` }
+  if (l.kind === 'annotation') return { who, what: 'observer tags' }
+  if (l.kind === 'round_manifest') return { who: worldName(l.platform), what: `round ${l.round} sealed` }
+  if (l.kind === 'command_manifest') return { who: worldName(l.platform), what: 'interview sealed' }
+  if (l.kind === 'capture_error') return { who, what: 'turn rejected' }
+  return { who: '', what: l.kind.replace('_', ' ') }
 }
 function recordLine (r) {
   if (r.kind === 'annotation') return (r.main_points || [])[0] || 'observer tags'
@@ -405,100 +523,157 @@ function recordLine (r) {
 
 <style scoped>
 .inspector {
+  --ink: #161616; --muted: #6B6B6B; --line: #E8E8E8; --line-2: #D7D7D7; --accent: #D4531F; --accent-bg: #FBEEE7;
+  --ok: #2F7D4F; --ok-bg: #EEF6F1; --wait: #B7791F; --wait-bg: #FBF3E4; --bad: #B42318; --bad-bg: #FBEAE8; --none: #A3A3A3; --none-bg: #F5F5F5;
   position: fixed; top: 60px; right: 0; bottom: 0; width: var(--inspector-width, 460px); z-index: 900;
-  background: #FFF; border-left: 2px solid #000; display: flex; flex-direction: column; font-family: 'Space Grotesk', system-ui, sans-serif; color: #000;
+  background: #FFF; border-left: 1px solid var(--line-2); display: flex; flex-direction: column;
+  font-family: 'Space Grotesk', system-ui, sans-serif; color: var(--ink);
 }
-.bar { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid #000; min-height: 46px; }
-.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; }
-.crumb { border: none; background: none; padding: 3px 4px; font: inherit; font-size: 12px; color: #777; cursor: pointer; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
-.crumb:hover { color: #000; text-decoration: underline; }
-.crumb.on { color: #000; font-weight: 700; cursor: default; text-decoration: none; }
-.sep { color: #CCC; }
-.icon { border: 1px solid #000; background: #FFF; width: 28px; height: 28px; cursor: pointer; flex: none; font-size: 13px; }
-.icon:hover { background: #000; color: #FFF; }
+.s-finalized { --s: var(--ok); --s-bg: var(--ok-bg); }
+.s-sent { --s: var(--wait); --s-bg: var(--wait-bg); }
+.s-failed { --s: var(--bad); --s-bg: var(--bad-bg); }
+.s-none { --s: var(--none); --s-bg: var(--none-bg); }
+
+/* resize handle on the left edge (same look as the page's split handle) */
+.resize { position: absolute; top: 0; bottom: 0; left: -7px; width: 14px; z-index: 5; cursor: col-resize; touch-action: none; display: flex; align-items: center; justify-content: center; }
+.resize::before { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; transform: translateX(-50%); background: transparent; transition: background .15s; }
+.resize .grip { position: relative; width: 6px; height: 44px; border-radius: 4px; background: #FFF; border: 1px solid var(--line-2); box-shadow: 0 2px 6px rgba(22, 22, 22, .08); transition: border-color .15s, background .15s; }
+.resize:hover::before, .resize.on::before, .resize:focus-visible::before { background: var(--accent); }
+.resize:hover .grip, .resize.on .grip, .resize:focus-visible .grip { border-color: var(--accent); background: var(--accent-bg); }
+.resize:focus-visible { outline: none; }
+
+.bar { display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); min-height: 46px; }
+.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; overflow: hidden; }
+.crumb { border: none; background: none; padding: 3px 4px; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; border-radius: 4px; }
+.crumb:hover { color: var(--ink); background: #F4F4F4; }
+.crumb.on { color: var(--ink); font-weight: 600; cursor: default; background: none; }
+.sep { color: var(--line-2); flex: none; }
+.icon { border: 1px solid var(--line-2); border-radius: 6px; background: #FFF; color: var(--ink); width: 28px; height: 28px; cursor: pointer; flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+.icon:hover { border-color: var(--ink); }
 /* no scroll anchoring: the chain loads below the summary and must not drag the view down */
 .body { flex: 1; overflow-y: auto; overflow-anchor: none; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 .body > * { flex-shrink: 0; }
-.muted { color: #888; font-size: 12px; }
+.muted { color: var(--muted); font-size: 12px; margin: 0; }
 .mono { font-family: 'JetBrains Mono', monospace; }
-.who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.agent-link { display: inline-flex; align-items: center; gap: 8px; border: none; background: none; font: inherit; font-weight: 700; cursor: pointer; padding: 0; margin-right: 4px; }
-.agent-link:hover { text-decoration: underline; }
-.avatar { width: 24px; height: 24px; display: inline-grid; place-items: center; background: #000; color: #FFF; font-size: 12px; font-weight: 700; }
-.big-avatar { width: 42px; height: 42px; font-size: 19px; }
-.chip { font-family: 'JetBrains Mono', monospace; font-size: 10px; border: 1px solid #CCC; padding: 2px 6px; text-transform: uppercase; }
-.chip.dark { background: #000; color: #FFF; border-color: #000; }
-.quote { font-size: 14px; line-height: 1.5; border-left: 3px solid #000; padding: 2px 0 2px 12px; margin: 0; }
-.card { border: 1px solid #E0E0E0; padding: 11px; display: flex; flex-direction: column; gap: 7px; }
-.chain-card { border: 2px solid #000; box-shadow: 4px 4px 0 #000; }
-h4 { font-family: 'JetBrains Mono', monospace; font-size: 10px; letter-spacing: .08em; text-transform: uppercase; display: flex; justify-content: space-between; gap: 8px; margin: 0; }
-h4 small { text-transform: none; letter-spacing: 0; color: #999; font-weight: 400; }
-h5 { font-size: 11px; color: #666; font-weight: 600; margin: 0; }
-.lead { font-size: 14px; line-height: 1.45; font-weight: 500; margin: 0; }
-.ticks, .dots { padding-left: 18px; margin: 0; font-size: 13px; line-height: 1.45; display: flex; flex-direction: column; gap: 3px; }
-.ticks li::marker { content: '✓  '; color: #2E7D32; }
-.raw-box summary { cursor: pointer; font-size: 12px; color: #555; }
-.raw-box pre { white-space: pre-wrap; font-size: 11px; background: #FAFAFA; border: 1px solid #EEE; padding: 8px; max-height: 260px; overflow: auto; font-family: 'JetBrains Mono', monospace; }
-.assumptions { display: flex; flex-direction: column; gap: 4px; }
-.assumptions .k { font-size: 11px; color: #666; }
-.assumption { font-size: 12px; line-height: 1.35; }
-.assumption b { font-family: 'JetBrains Mono', monospace; border: 1px solid #000; padding: 0 4px; margin-right: 5px; font-size: 10px; }
-.row-link { display: flex; align-items: center; gap: 6px; border: 1px solid #000; background: #FFF; padding: 7px 9px; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
-.row-link:hover { background: #FFF3EE; border-color: #FF5722; }
-.facts { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 4px 10px; font-size: 12px; margin: 0; }
-.facts dt { color: #777; }
-.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.facts a { color: #000; }
-.tx-link { border: none; background: none; padding: 0; font-size: 12px; color: #000; text-decoration: underline; cursor: pointer; }
-.tx-link:hover { color: #FF5722; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: #BDBDBD; display: inline-block; margin-right: 4px; }
-.dot.finalized { background: #4CAF50; }
-.dot.sent { background: #FF9800; }
-.btn { border: 2px solid #000; background: #FFF; padding: 8px 12px; font: inherit; font-weight: 700; cursor: pointer; }
-.btn.primary { background: #000; color: #FFF; }
-.btn.primary:hover:not(:disabled) { background: #FF5722; border-color: #FF5722; }
-.btn:disabled { opacity: .6; cursor: progress; }
-.verdict { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; font-size: 12px; border: 1px solid; }
-.verdict.verified { background: #EAF7EC; border-color: #2E7D32; color: #1B5E20; }
-.verdict.mismatch, .verdict.unavailable { background: #FDECEA; border-color: #C62828; color: #B71C1C; }
-.verdict.pending { background: #FFF6E5; border-color: #FF9800; color: #8A5300; }
-.block-head { display: flex; align-items: center; gap: 12px; }
-.block-head .big { font-size: 28px; font-weight: 800; }
-.block-head .lbl { font-weight: 700; }
+.bad { color: var(--bad); }
+
+/* cards and headings */
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+h4 { font-family: 'JetBrains Mono', monospace; font-size: 9.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; }
+h4 small { text-transform: none; letter-spacing: 0; color: var(--muted); font-weight: 400; font-size: 10.5px; display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+h4 small.mono { font-weight: 600; color: var(--ink); }
+h5 { font-size: 11px; color: var(--muted); font-weight: 600; margin: 2px 0 0; }
 .list-h { margin-top: 4px; }
-.records { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; border-top: 1px solid #EEE; }
-.records li button { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 2px; border: none; border-bottom: 1px solid #EEE; background: #FFF; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
-.records li button:hover { background: #FFF3EE; }
-.kind { flex: none; font-family: 'JetBrains Mono', monospace; font-size: 9px; text-transform: uppercase; border: 1px solid #000; padding: 1px 5px; }
-.kind.decision { background: #000; color: #FFF; }
-.kind.annotation { border-color: #FF5722; color: #FF5722; }
-.kind.capture_error { border-color: #C62828; color: #C62828; }
-.txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-.stats > div { border: 1px solid #E0E0E0; padding: 7px 9px; display: flex; flex-direction: column; gap: 2px; }
-.stats .k { font-family: 'JetBrains Mono', monospace; font-size: 9px; letter-spacing: .08em; text-transform: uppercase; color: #999; }
-.stats .v { font-size: 18px; font-weight: 700; }
-.stats .v small { font-size: 11px; color: #999; font-weight: 400; }
-.question { font-size: 15px; font-weight: 700; line-height: 1.35; margin: 0; }
-.profile { font-size: 13px; line-height: 1.5; color: #333; margin: 0; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
-.type-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 5px; }
-.agents { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); column-gap: 14px; }
-.agents button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: none; border-bottom: 1px solid #F2F2F2; background: none; padding: 5px 0; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
+.sw { width: 8px; height: 8px; display: inline-block; flex: none; }
+.sw.accent { background: var(--accent); }
+.agent-key { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* record */
+.who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.agent-link { display: inline-flex; align-items: center; gap: 8px; border: none; background: none; font: inherit; font-size: 14px; font-weight: 600; color: var(--ink); cursor: pointer; padding: 0; }
+.agent-link:hover { text-decoration: underline; }
+.who-meta { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--muted); }
+.who-meta i { font-style: normal; color: var(--line-2); }
+.avatar { width: 24px; height: 24px; display: inline-grid; place-items: center; background: var(--ink); color: #FFF; font-size: 12px; font-weight: 700; border-radius: 50%; flex: none; }
+.big-avatar { width: 38px; height: 38px; font-size: 17px; }
+.quote { font-size: 14px; line-height: 1.55; border-left: 2px solid var(--ink); padding: 2px 0 2px 12px; margin: 0; }
+.lead { font-size: 13.5px; line-height: 1.5; font-weight: 500; margin: 0; }
+.dots { padding-left: 16px; margin: 0; font-size: 12.5px; line-height: 1.5; display: flex; flex-direction: column; gap: 4px; color: #333; }
+.dots li::marker { color: var(--line-2); }
+.raw-box summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.raw-box pre { white-space: pre-wrap; font-size: 11px; line-height: 1.5; background: #FAFAFA; border: 1px solid #F0F0F0; border-radius: 6px; padding: 8px; margin-top: 6px; max-height: 260px; overflow: auto; font-family: 'JetBrains Mono', monospace; }
+.assumption-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; line-height: 1.45; }
+.assumption-list li { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: baseline; gap: 6px; }
+.assumption-list.plain li { grid-template-columns: auto minmax(0, 1fr); }
+.assumption-list b { font-size: 10px; font-weight: 600; border: 1px solid var(--line-2); border-radius: 3px; padding: 0 4px; }
+.assumption-list .n { font-size: 10px; color: var(--muted); min-width: 24px; }
+.assumption-list .t { color: #333; }
+.row-link { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 6px; background: #FFF; padding: 7px 9px; font: inherit; font-size: 12px; color: var(--ink); cursor: pointer; text-align: left; }
+.row-link:hover { border-color: var(--accent); }
+.state-link { border-left: 3px solid var(--s); background: var(--s-bg); font-weight: 600; }
+.state-link:hover { border-left-color: var(--s); }
+.state-link b { font-weight: 700; }
+.row-link .go { margin-left: auto; color: var(--muted); flex: none; }
+.row-link:hover .go { color: var(--accent); }
+.facts { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 5px 10px; font-size: 12px; line-height: 1.4; margin: 0; align-items: center; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.facts dd.mono { font-size: 11px; }
+.tx-cell { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.tx-cell .muted { font-size: 10.5px; }
+.tx-link { border: none; background: none; padding: 0; font-size: 11px; color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 2px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; }
+.tx-link:hover { color: var(--accent); text-decoration-color: currentColor; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--s, var(--none)); display: inline-block; flex: none; }
+.btn { border: 1px solid var(--ink); border-radius: 6px; background: #FFF; padding: 8px 12px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.btn.primary { background: var(--ink); color: #FFF; }
+.btn.primary:hover:not(:disabled) { background: #333; }
+.btn:disabled { opacity: .6; cursor: progress; }
+.verdict { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; font-size: 12px; line-height: 1.4; border-left: 3px solid; border-radius: 6px; }
+.verdict.verified { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
+.verdict.mismatch, .verdict.unavailable { background: var(--bad-bg); border-color: var(--bad); color: var(--bad); }
+.verdict.pending { background: var(--wait-bg); border-color: var(--wait); color: #7A4F10; }
+.flow-line { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+
+/* block and agent heads */
+.block-head, .agent-head { display: flex; align-items: center; gap: 12px; }
+.block-head { border-left: 3px solid var(--s); background: var(--s-bg); border-radius: 6px; padding: 9px 12px; }
+.block-head .big { font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+.bh-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bh-main .lbl { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bh-main .sub { font-size: 10.5px; color: var(--muted); }
+
+/* records inside a block: roomy rows, readable line height */
+.records { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; }
+.records li + li { border-top: 1px solid #F0F0F0; }
+.records li button { width: 100%; display: flex; align-items: flex-start; gap: 10px; padding: 10px 6px; border: none; background: none; font: inherit; color: var(--ink); text-align: left; cursor: pointer; border-radius: 6px; }
+.records li button:hover { background: #F7F7F7; }
+.records .sw { margin-top: 5px; }
+.r-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.r-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12.5px; line-height: 1.4; }
+.r-top b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.r-what { flex: none; font-size: 10.5px; color: var(--muted); }
+.r-text { font-size: 12.5px; line-height: 1.5; color: #444; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.records .stance { margin-top: 2px; }
+.k-decision { background: #161616; } .k-outcome { background: #C4C4C4; } .k-annotation { background: #8B6FCB; }
+.k-manifest { background: #3D6FB6; } .k-system { background: #9BB3CC; } .k-error { background: #B42318; }
+
+/* run overview */
+.stats { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.stat { display: flex; flex-direction: column; gap: 1px; padding: 8px 9px; min-width: 0; }
+.stat + .stat { border-left: 1px solid var(--line); }
+.stat .v { font-size: 17px; font-weight: 600; line-height: 1.2; color: var(--ink); white-space: nowrap; }
+.stat .v small { font-size: 11px; font-weight: 400; color: var(--muted); }
+.stat .k { font-family: 'JetBrains Mono', monospace; font-size: 9px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat.bad .v { color: var(--bad); }
+.chain-stat { background: var(--s-bg); box-shadow: inset 3px 0 0 var(--s); padding-left: 13px; }
+.chain-stat .v { font-size: 20px; color: var(--s); }
+.chain-stat.s-none .v { color: var(--ink); }
+.meter { display: block; height: 3px; margin-top: 4px; background: rgba(22, 22, 22, .08); border-radius: 2px; overflow: hidden; }
+.meter i { display: block; height: 100%; background: var(--s); }
+.question { font-size: 14px; font-weight: 600; line-height: 1.4; margin: 0; padding: 10px 12px; background: #FAFAFA; border-radius: 8px;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.profile { font-size: 12.5px; line-height: 1.55; color: #333; margin: 0; display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.type-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.agents { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); column-gap: 14px; }
+.agents button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: none; border-bottom: 1px solid #F0F0F0; background: none; padding: 6px 0; font: inherit; font-size: 12px; color: var(--ink); cursor: pointer; text-align: left; }
 .agents button:hover .name { text-decoration: underline; }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.dash-link { font-size: 12px; color: #555; align-self: flex-start; }
+.dash-link { font-size: 12px; color: var(--muted); align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
+.dash-link:hover { color: var(--ink); }
 .dep-group { display: flex; flex-direction: column; gap: 2px; }
 .dep-group + .dep-group { margin-top: 6px; }
-.dep-group .k { font-size: 11px; color: #666; margin-bottom: 2px; }
-.dep-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 72px; align-items: center; gap: 8px; border: none; border-bottom: 1px solid #F2F2F2;
-  background: none; padding: 5px 0; font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.dep-group .k { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.dep-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 40px; align-items: center; gap: 8px; border: none; border-bottom: 1px solid #F0F0F0;
+  background: none; padding: 6px 0; font: inherit; font-size: 12px; color: var(--ink); text-align: left; cursor: pointer; }
 .dep-row:hover .name { text-decoration: underline; }
-.dep-bar { height: 6px; background: #F2F2F2; display: block; }
+.dep-bar { height: 5px; background: #F0F0F0; display: block; border-radius: 3px; overflow: hidden; }
 /* strength as darkness, like the graph's influence lines */
-.dep-bar i { display: block; height: 100%; background: #111; }
-.dep-n { font-size: 10px; color: #555; text-align: right; }
+.dep-bar i { display: block; height: 100%; background: var(--ink); }
+.dep-n { font-size: 10.5px; color: var(--muted); text-align: right; }
+
 .dock-enter-active, .dock-leave-active { transition: transform .2s cubic-bezier(.2, .8, .2, 1), opacity .2s ease; }
 .dock-enter-from, .dock-leave-to { transform: translateX(30px); opacity: 0; }
-@media (prefers-reduced-motion: reduce) { .dock-enter-active, .dock-leave-active { transition: none; } }
-@media (max-width: 900px) { .inspector, .inspector.wide { width: 100vw; --inspector-width: 100vw; } }
+@media (prefers-reduced-motion: reduce) { .dock-enter-active, .dock-leave-active { transition: none; } .resize::before, .resize .grip { transition: none; } }
+@media (max-width: 900px) { .inspector { width: 100vw; } .resize { display: none; } }
 </style>

@@ -13,6 +13,8 @@ export default defineConfig({
   },
   server: {
     port: 3000,
+    // the Cloudflare tunnel for remote viewing (hostnames only, no scheme)
+    allowedHosts: ['feeling-sierra-waiver-what.trycloudflare.com'],
     open: true,
     proxy: {
       '/api': {

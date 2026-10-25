@@ -1,11 +1,11 @@
 <template>
   <div class="tx-page">
     <header class="topbar">
-      <router-link to="/" class="brand">MIROFISH <span>/ TRANSACTION</span></router-link>
+      <router-link to="/" class="brand"><BrandMark /> <span>/ TRANSACTION</span></router-link>
       <div class="links">
         <router-link v-if="sim" class="btn" :to="{ name: 'Chain', params: { simulationId: sim } }">Chain dashboard</router-link>
         <router-link v-if="sim && !sim.startsWith('test-') && !sim.startsWith('demo-')" class="btn"
-                     :to="{ name: 'SimulationRun', params: { simulationId: sim } }">← Back to run</router-link>
+                     :to="{ name: 'SimulationRun', params: { simulationId: sim } }"><PhArrowLeft :size="14" weight="bold" />Back to run</router-link>
       </div>
     </header>
     <main class="content">
@@ -16,8 +16,10 @@
 </template>
 
 <script setup>
+import BrandMark from '../components/BrandMark.vue'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { PhArrowLeft } from '@phosphor-icons/vue'
 import TxDetail from '../components/chain/TxDetail.vue'
 
 // Standalone view of one anchoring transaction: /tx/<signature>?sim=<simulation id>
@@ -32,7 +34,7 @@ const sim = computed(() => (typeof route.query.sim === 'string' ? route.query.si
 .brand { font-weight: 800; letter-spacing: .04em; color: #000; text-decoration: none; }
 .brand span { color: #999; font-weight: 500; }
 .links { display: flex; gap: 8px; flex-wrap: wrap; }
-.btn { border: 2px solid #000; background: #FFF; color: #000; padding: 6px 12px; font-size: 13px; font-weight: 700; text-decoration: none; }
+.btn { border: 2px solid #000; background: #FFF; color: #000; padding: 6px 12px; font-size: 13px; font-weight: 700; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
 .btn:hover { background: #000; color: #FFF; }
 .content { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
 .muted { color: #888; font-size: 13px; }

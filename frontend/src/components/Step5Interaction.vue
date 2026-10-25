@@ -272,9 +272,9 @@
                   <button v-if="msg.auditAgentId != null && interviewRecord(msg)" type="button" class="chain-badge"
                           :class="interviewRecord(msg).block?.state || 'pending'" title="This answer's INTERVIEW record on Solana"
                           @click="openAudit(simulationId, { type: 'record', id: interviewRecord(msg).event_id })">
-                    ⛓ {{ interviewRecord(msg).block ? `block #${String(interviewRecord(msg).block.index).padStart(3, '0')}` : 'sealing…' }}
+                    <PhLinkSimple :size="11" weight="bold" /> {{ interviewRecord(msg).block ? `block #${String(interviewRecord(msg).block.index).padStart(3, '0')}` : 'sealing…' }}
                   </button>
-                  <span v-else-if="msg.auditAgentId != null && trail.hasTrail.value" class="chain-badge pending" title="Waiting for the interview record">⛓ recording…</span>
+                  <span v-else-if="msg.auditAgentId != null && trail.hasTrail.value" class="chain-badge pending" title="Waiting for the interview record"><PhLinkSimple :size="11" weight="bold" /> recording…</span>
                 </div>
                 <div class="message-text" v-html="renderMarkdown(msg.content)"></div>
               </div>
@@ -420,6 +420,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { openAudit, useAuditTrail } from '../composables/auditTrail'
+import { PhLinkSimple } from '@phosphor-icons/vue'
 import { chatWithReport, getReport, getAgentLog } from '../api/report'
 import { interviewAgents, getSimulationProfilesRealtime } from '../api/simulation'
 
@@ -1004,7 +1005,7 @@ watch(() => props.simulationId, (newId) => {
 </script>
 
 <style scoped>
-.chain-badge { margin-left: 8px; font-family: 'JetBrains Mono', monospace; font-size: 10px; border: 1px solid #000; background: #FFF; padding: 1px 6px; cursor: pointer; }
+.chain-badge { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; font-family: 'JetBrains Mono', monospace; font-size: 10px; border: 1px solid #000; background: #FFF; padding: 1px 6px; cursor: pointer; }
 .chain-badge.finalized { border-color: #2E7D32; color: #2E7D32; }
 .chain-badge.pending { border-style: dashed; color: #999; cursor: default; }
 .chain-badge:hover:not(.pending) { background: #000; color: #FFF; }

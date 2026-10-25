@@ -2,7 +2,7 @@
   <div class="process-page">
     <!-- Top navbar -->
     <nav class="navbar">
-      <div class="nav-brand" @click="goHome">MIROFISH</div>
+      <div class="nav-brand" @click="goHome"><BrandMark /></div>
       
       <!-- Center step indicator -->
       <div class="nav-center">
@@ -412,6 +412,7 @@
 </template>
 
 <script setup>
+import BrandMark from '../components/BrandMark.vue'
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { generateOntology, getProject, buildGraph, getTaskStatus, getGraphData } from '../api/graph'

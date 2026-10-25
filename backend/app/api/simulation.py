@@ -909,6 +909,63 @@ def _get_report_id_for_simulation(simulation_id: str) -> str:
         return None
 
 
+def simulation_history_item(manager, sim) -> dict:
+    """One simulation as a history entry: requirement, rounds, files, report."""
+    sim_dict = sim.to_dict()
+    
+    # Get simulation config (read simulation_requirement from simulation_config.json)
+    config = manager.get_simulation_config(sim.simulation_id)
+    if config:
+        sim_dict["simulation_requirement"] = config.get("simulation_requirement", "")
+        time_config = config.get("time_config", {})
+        sim_dict["total_simulation_hours"] = time_config.get("total_simulation_hours", 0)
+        # Recommended number of rounds (fallback value)
+        recommended_rounds = int(
+            time_config.get("total_simulation_hours", 0) * 60 / 
+            max(time_config.get("minutes_per_round", 60), 1)
+        )
+    else:
+        sim_dict["simulation_requirement"] = ""
+        sim_dict["total_simulation_hours"] = 0
+        recommended_rounds = 0
+    
+    # Get run state (read the user-set round count from run_state.json)
+    run_state = SimulationRunner.get_run_state(sim.simulation_id)
+    if run_state:
+        sim_dict["current_round"] = run_state.current_round
+        sim_dict["runner_status"] = run_state.runner_status.value
+        # Use the user-set total_rounds, or the recommended rounds if unset
+        sim_dict["total_rounds"] = run_state.total_rounds if run_state.total_rounds > 0 else recommended_rounds
+    else:
+        sim_dict["current_round"] = 0
+        sim_dict["runner_status"] = "idle"
+        sim_dict["total_rounds"] = recommended_rounds
+    
+    # Get the linked project's file list (up to 3)
+    project = ProjectManager.get_project(sim.project_id)
+    if project and hasattr(project, 'files') and project.files:
+        sim_dict["files"] = [
+            {"filename": f.get("filename", "Unknown file")} 
+            for f in project.files[:3]
+        ]
+    else:
+        sim_dict["files"] = []
+    
+    # Get the linked report_id (the newest report for this simulation)
+    sim_dict["report_id"] = _get_report_id_for_simulation(sim.simulation_id)
+    
+    # Add version number
+    sim_dict["version"] = "v1.0.2"
+    
+    # Format the date
+    try:
+        created_date = sim_dict.get("created_at", "")[:10]
+        sim_dict["created_date"] = created_date
+    except:
+        sim_dict["created_date"] = ""
+    return sim_dict
+
+
 @simulation_bp.route('/history', methods=['GET'])
 def get_simulation_history():
     """
@@ -951,62 +1008,7 @@ def get_simulation_history():
         simulations = manager.list_simulations()[:limit]
         
         # Enrich simulation data, reading only from Simulation files
-        enriched_simulations = []
-        for sim in simulations:
-            sim_dict = sim.to_dict()
-            
-            # Get simulation config (read simulation_requirement from simulation_config.json)
-            config = manager.get_simulation_config(sim.simulation_id)
-            if config:
-                sim_dict["simulation_requirement"] = config.get("simulation_requirement", "")
-                time_config = config.get("time_config", {})
-                sim_dict["total_simulation_hours"] = time_config.get("total_simulation_hours", 0)
-                # Recommended number of rounds (fallback value)
-                recommended_rounds = int(
-                    time_config.get("total_simulation_hours", 0) * 60 / 
-                    max(time_config.get("minutes_per_round", 60), 1)
-                )
-            else:
-                sim_dict["simulation_requirement"] = ""
-                sim_dict["total_simulation_hours"] = 0
-                recommended_rounds = 0
-            
-            # Get run state (read the user-set round count from run_state.json)
-            run_state = SimulationRunner.get_run_state(sim.simulation_id)
-            if run_state:
-                sim_dict["current_round"] = run_state.current_round
-                sim_dict["runner_status"] = run_state.runner_status.value
-                # Use the user-set total_rounds, or the recommended rounds if unset
-                sim_dict["total_rounds"] = run_state.total_rounds if run_state.total_rounds > 0 else recommended_rounds
-            else:
-                sim_dict["current_round"] = 0
-                sim_dict["runner_status"] = "idle"
-                sim_dict["total_rounds"] = recommended_rounds
-            
-            # Get the linked project's file list (up to 3)
-            project = ProjectManager.get_project(sim.project_id)
-            if project and hasattr(project, 'files') and project.files:
-                sim_dict["files"] = [
-                    {"filename": f.get("filename", "Unknown file")} 
-                    for f in project.files[:3]
-                ]
-            else:
-                sim_dict["files"] = []
-            
-            # Get the linked report_id (the newest report for this simulation)
-            sim_dict["report_id"] = _get_report_id_for_simulation(sim.simulation_id)
-            
-            # Add version number
-            sim_dict["version"] = "v1.0.2"
-            
-            # Format the date
-            try:
-                created_date = sim_dict.get("created_at", "")[:10]
-                sim_dict["created_date"] = created_date
-            except:
-                sim_dict["created_date"] = ""
-            
-            enriched_simulations.append(sim_dict)
+        enriched_simulations = [simulation_history_item(manager, sim) for sim in simulations]
         
         return jsonify({
             "success": True,

@@ -1,4 +1,7 @@
-# AGENTS.md: GitOfThought on MiroFish
+# AGENTS.md: School of Thought on MiroFish
+
+The product was called GitOfThought until 25 Oct 2026; the UI now says **School of Thought**.
+Internal names stay: the `mirofish_audit` package, the `GOT1` memo prefix, graph ids.
 
 Guide for coding agents and new contributors working on this fork. Read it before
 changing code. `SOLANA_AUDIT_CHANGES.md` has the detailed change log, and
@@ -26,6 +29,8 @@ show "Twitter" or "Reddit" in the UI.** Use Info Plaza and Topic Community
 ## How it fits together
 
 ```
+landing   ─▶ questions about the prompt ─▶ deep research (search, read, quote-checked facts)
+          ─▶ brief.md with 8-12 roles (or upload your own brief)
 seed brief ─▶ Step 1  ontology + graph (Graphiti on Neo4j, or Zep Cloud)
            ─▶ Step 2  personas, simulation config (+ audit_question, audit_assumptions)
            ─▶ Step 3  run: backend/scripts/run_parallel_simulation.py (OASIS + CAMEL agents)
@@ -61,6 +66,14 @@ seed brief ─▶ Step 1  ontology + graph (Graphiti on Neo4j, or Zep Cloud)
 | Step 4 report | `backend/app/services/report_agent.py`; decision questions use `services/decision_report.py` (rules, model, evidence, limits) |
 | Reasoning check (CoT vs. activations) | `experiments/cot_vs_interp/` (own venv with GPU PyTorch), page `views/ReasoningCheckView.vue`, API `/api/audit/<sim>/reasoning-check` |
 | Locale strings | `locales/en.json` (English only; the zh locale was removed) |
+| Landing: questions, research, brief | `frontend/src/views/Home.vue`, `backend/app/services/research_agent.py`, API `app/api/research.py` (`/api/research/{grill,start,<task>}`) |
+| Model profiles (NVIDIA / Better models) | `app/utils/model_profiles.py`, `app/utils/responses_client.py`, API `app/api/settings.py` (`/api/settings/models`), routing in `app/api/llm_gateway.py` |
+| Brand | `frontend/src/components/BrandMark.vue` (GitOfThought mark in every header) |
+| History (briefs, projects, simulations) | `backend/app/api/history.py` (`/api/history`), saved research jobs in `uploads/research/`, `frontend/src/components/HistoryDatabase.vue` |
+| Resizable split on step pages | `frontend/src/composables/splitPane.js` (+ `.split-handle` styles in `App.vue`) |
+| Icons | `@phosphor-icons/vue` only; no unicode glyphs or emoji as icons |
+| Chain state colours | finalized green `#2F7D4F`, sent amber `#B7791F`, failed red `#B42318`, not on chain grey; shown as colour (left border or dot), not ticks or text tags |
+| Demo (scripted "Is 4 a good private key?" run) | `frontend/src/views/DemoView.vue`, `src/demo/keyDemo.js` (script), `src/demo/chainMath.js` (browser SHA-256 Merkle rules matching `merkle.py`, secp256k1) |
 
 ### Chain UI: one run, one focus, one inspector
 
@@ -111,9 +124,9 @@ In the graph panel:
   curve: only the strongest read as solid). Don't reintroduce colour for
   strength; orange is reserved for the focused agent's ring.
 - grey fact lines stay faint (more sources, slightly darker)
-- "Links: Strongest / Strong / All" picks what's shown (default Strong: agents
-  that reacted to each other more than once, facts with 2+ sources) and reports
-  "N of M" counts. There's no raw-weight slider. Edge labels start off.
+- One compact row in the panel header: `SR | S | A` (Strongest, Strong, All; default S: agents that reacted
+  to each other more than once, facts with 2+ sources), a Labels switch for edge labels, and the counts
+  ("17/44 links · 19/84 facts"). No raw-weight slider, no legend box, no title, no processing toast.
 - focusing an agent keeps its links and fades the other influence links
 - clicking an arrow shows its breakdown, the dependence percentage and the reactions
 
@@ -155,9 +168,44 @@ Hardware assumption: one 8 GB GPU. Models are served by Ollama.
      arguments; the rejection is recorded and the round continues)
    - `MIROFISH_ANNOTATOR_ENABLED=true`, `ANNOTATOR_MODEL_NAME=llama3.2:1b`
    - `AGENT_MEMORY_WINDOW=6`
+   - **Gemini first (current setup):** `gemini:gemini-3.1-flash-lite` for every part
+     (`GEMINI_API_KEY`), thinking off with `reasoning_effort: "none"`. If it fails, the call goes to
+     `GEMINI_FALLBACK_MODEL` (NVIDIA), then OpenRouter, then local. The landing switch picks
+     Gemini or Better models.
+   - **NVIDIA (fallback):** `nim:<model>` names go to NVIDIA's API
+     (`NVIDIA_API_KEY`); primary `nim:nvidia/nemotron-3.5-super-vl-120b-a12b`, then
+     `NVIDIA_FALLBACKS`, then OpenRouter (`OPENROUTER_MODEL`) and local. Thinking is
+     turned off per provider. Details in SOLANA_AUDIT_CHANGES section 20.
+   - **OpenRouter free models (second choice):** every model call goes through
+     the backend's gateway at `/llm/v1` (`app/api/llm_gateway.py`):
+     - `LLM_BASE_URL=http://127.0.0.1:5001/llm/v1`, and model names ending in
+       `:free` (`LLM_MODEL_NAME`, `GRAPHITI_LLM_MODEL`, `ANNOTATOR_MODEL_NAME`).
+     - `OPENROUTER_API_KEY` (organizer key) is used only for `:free` models;
+       anything else goes to the local server (`LOCAL_LLM_BASE_URL`,
+       `LOCAL_LLM_MODEL`).
+     - **Busy models:** free pools are shared and often busy, so the gateway
+       rotates through `OPENROUTER_FREE_FALLBACKS`. It turns reasoning off unless
+       `OPENROUTER_REASONING=on`, because hidden reasoning eats `max_tokens`.
+     - **Quota:** the key gets 50 free requests a day. After that the gateway
+       uses the local model until 00:00 UTC (`OPENROUTER_LOCAL_FALLBACK=false`
+       returns 429 instead). A full run makes hundreds of calls, so most of a run
+       still lands on the local model.
+     - **Embeddings** stay on Ollama (`GRAPHITI_EMBEDDING_BASE_URL`).
+     - `GET /llm/status` shows the quota, spend and routing.
+   - **Model profiles:** the switch in the landing prompt box picks NVIDIA (each part
+     keeps its `nim:` model) or Better models (GPT-5.6 Luna on the Responses endpoint
+     in `BETTER_BASE_URL` / `BETTER_API_KEY` / `BETTER_MODEL`, with reasoning effort by
+     role: orchestrator high, reports and summaries medium, agents, annotator and
+     graph low). Stored in `uploads/settings.json`, so simulations use it too.
+     Callers name their role with `LLMClient(role=...)` (`X-GoT-Role` header). If Luna
+     fails, the call falls back to the caller's NVIDIA model.
+   - **Token use:** the gateway logs exact tokens per call to `backend/logs/llm_usage.jsonl`;
+     `GET /llm/usage?since=&until=` totals them, and each run in the run list (and
+     the run bar) shows its own total.
 5. **Backend:** `cd backend && .venv/Scripts/python run.py` (port 5001). **Frontend:**
    `cd frontend && npm run dev` (port 3000).
-6. In the browser, go Home → upload the seed → Step 1 → Step 2 → Start.
+6. In the browser, go Home → describe the decision → answer the questions → research →
+   Build the simulation (or open "Upload it instead" for the demo seed) → Step 1 → Step 2 → Start.
    Use custom rounds (10) for a demo; about 1-2 minutes per round.
 
 ## Conventions
@@ -191,6 +239,25 @@ Hardware assumption: one 8 GB GPU. Models are served by Ollama.
 
 ## Pitfalls we hit
 
+- **DuckDuckGo answers repeated searches with a bot check** (HTTP 202, an "anomaly"
+  page). Don't work around it: the research agent pauses DuckDuckGo for 10 minutes
+  and uses the hosted web search (if configured), then Wikipedia.
+- **The brief writer sometimes drops the roles list, or writes citations as "S3".**
+  `clean_brief` accepts wrapped objects, role aliases and label-style citations,
+  and the run asks once more when roles are missing. Numbers are kept only when a
+  verified quote holds them; the rest are listed as removed.
+- **The Responses endpoint needs "json" in the input for JSON mode.** System prompts go
+  to `instructions`, which doesn't count. `responses_client.chat_to_responses` adds a
+  developer note. Before that, every JSON call failed and Luna was benched, so
+  "Better models" ran mostly on NVIDIA without saying so. Check `/llm/status` `by_model`.
+- **Annotator stance needs explicit guidance on leanings.** With "0 if neutral or unrelated",
+  GPT models scored almost every hedged decision 0.0. Keep the "use the whole range" wording
+  in `mirofish_audit/annotator.py`.
+- **Generated time plans can mean 168 rounds.** Runs are capped at `SIMULATION_MAX_ROUNDS`
+  (default 25) in `SimulationRunner.start_simulation`; Step 2's slider goes to 25.
+- **Research prompts carry today's date.** Without it, models plan timelines in their
+  training year.
+
 - **The free-form report argued for a conclusion it picked first.** It chose
   "wait a quarter" while planning, invented quotes, and contradicted the run's
   own stance data. Decision questions now get `decision_report.py`, where:
@@ -222,6 +289,12 @@ Hardware assumption: one 8 GB GPU. Models are served by Ollama.
   Chinese paragraph. Malformed names are shown as `RELATES_TO`.
 - **The backend venv launcher can leave a child process holding port 5001.** Kill
   it before restarting.
+- **A crash can zero `run_state.json`.** Rebuild it from `twitter/` and
+  `reddit/actions.jsonl` (they end with `simulation_end` when a world finished),
+  then close the audit run with `mirofish_audit.cli recover`.
+- **Start services so they outlive the session:** use `Start-Process` with logs in
+  `.local/logs/`. For WSL, pass `-e bash -lc "<whole command>"` as one quoted
+  argument.
 - **Solana Explorer can't open local transactions.** explorer.solana.com is a
   public site, and browsers block it from calling `http://127.0.0.1:8899`. So
   `explorer_url` returns `None` for local or private RPCs, and every transaction

@@ -1,7 +1,7 @@
 <template>
   <div class="chain-page">
     <header class="topbar">
-      <router-link to="/" class="brand">MIROFISH <span>/ AUDIT CHAIN</span></router-link>
+      <router-link to="/" class="brand"><BrandMark /> <span>/ AUDIT CHAIN</span></router-link>
       <div class="controls">
         <label class="field">
           <span>Simulation</span>
@@ -19,7 +19,7 @@
         <label class="live"><input v-model="live" type="checkbox"> Live</label>
         <button class="btn" @click="refreshAll">Refresh</button>
         <router-link v-if="simulationId && !simulationId.startsWith('test-') && !simulationId.startsWith('demo-')" class="btn"
-                     :to="{ name: 'SimulationRun', params: { simulationId } }">← Back to run</router-link>
+                     :to="{ name: 'SimulationRun', params: { simulationId } }"><PhArrowLeft :size="13" />Back to run</router-link>
       </div>
     </header>
 
@@ -48,7 +48,7 @@
         <div class="tile"><span class="k">Transactions</span><span class="v">{{ chain.run.transactions }}</span></div>
         <div class="tile signer">
           <span class="k">Signer</span>
-          <a v-if="chain.signer_url && chain.run.signer !== 'none'" :href="chain.signer_url" target="_blank" rel="noopener">{{ short(chain.run.signer) }} ↗</a>
+          <a v-if="chain.signer_url && chain.run.signer !== 'none'" :href="chain.signer_url" target="_blank" rel="noopener">{{ short(chain.run.signer) }} <PhArrowUpRight :size="12" /></a>
           <code v-else-if="chain.run.signer && chain.run.signer !== 'none'" class="v signer-key" :title="chain.run.signer">{{ short(chain.run.signer) }}</code>
           <span v-else class="v muted">not published</span>
         </div>
@@ -95,7 +95,7 @@
               <div class="hash"><span>root</span><code>{{ short(b.root || b.batch_id) }}</code></div>
               <div class="hash">
                 <span>tx</span>
-                <router-link v-if="b.transactions.length" :to="txRoute(b.transactions[0].signature)" @click.stop>{{ short(b.transactions[0].signature) }} →</router-link>
+                <router-link v-if="b.transactions.length" :to="txRoute(b.transactions[0].signature)" @click.stop>{{ short(b.transactions[0].signature) }} <PhArrowRight :size="11" /></router-link>
                 <code v-else class="muted">not sent</code>
               </div>
               <div class="state"><i class="dot" :class="blockState(b)"></i>{{ blockStateText(b) }}</div>
@@ -123,7 +123,7 @@
           <div class="panel tree-panel">
             <div class="panel-head">
               <h3>Block #{{ String(block.block.index).padStart(3, '0') }} · {{ block.block.label }}</h3>
-              <span class="muted">{{ block.records.length }} leaves → 1 root</span>
+              <span class="muted">{{ block.records.length }} leaves <PhArrowRight class="inline-ico" :size="11" /> 1 root</span>
             </div>
             <MerkleTree v-if="block.tree" :tree="block.tree" :records="block.records" :selected-id="selectedEventId" @select="selectEvent" />
             <div v-else class="notice small">
@@ -163,7 +163,7 @@
         <aside v-if="eventDetail" class="panel inspector">
           <div class="panel-head">
             <h3>{{ eventDetail.record.kind.replace('_', ' ') }}</h3>
-            <button class="close" @click="closeInspector" aria-label="Close">×</button>
+            <button class="close" @click="closeInspector" aria-label="Close" title="Close"><PhX :size="18" /></button>
           </div>
           <dl class="facts">
             <div><dt>Who</dt><dd>{{ who(eventDetail.record) }}</dd></div>
@@ -214,7 +214,7 @@
             <div v-if="verifyResult" class="result" :class="verifyResult.status">
               <strong>{{ resultTitle(verifyResult) }}</strong>
               <span v-if="verifyResult.reason">{{ verifyResult.reason }}</span>
-              <router-link v-for="sig in verifyResult.signatures || []" :key="sig" :to="txRoute(sig)">{{ short(sig) }} →</router-link>
+              <router-link v-for="sig in verifyResult.signatures || []" :key="sig" :to="txRoute(sig)">{{ short(sig) }} <PhArrowRight :size="11" /></router-link>
             </div>
           </div>
 
@@ -244,8 +244,10 @@
 </template>
 
 <script setup>
+import BrandMark from '../components/BrandMark.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { PhArrowLeft, PhArrowRight, PhArrowUpRight, PhX } from '@phosphor-icons/vue'
 import MerkleTree from '../components/chain/MerkleTree.vue'
 import ThoughtGraph from '../components/chain/ThoughtGraph.vue'
 import {
@@ -500,7 +502,7 @@ function segments (b) {
   }))
 }
 function who (r) {
-  if (r.kind === 'annotation') return `annotator → ${agentName(r.subject_agent_id)}`
+  if (r.kind === 'annotation') return `annotator for ${agentName(r.subject_agent_id)}`
   if (r.agent_id !== null && r.agent_id !== undefined) return agentName(r.agent_id)
   return r.platform === 'system' ? 'system' : `${worldName(r.platform)} system`
 }
@@ -559,7 +561,7 @@ select { border: 1px solid #000; background: #FFF; padding: 6px 8px; font-size: 
   .content { padding: 16px 16px 40px; }
 }
 .live { display: flex; align-items: center; gap: 6px; font-size: 12px; padding-bottom: 6px; }
-.btn { border: 1px solid #000; background: #FFF; padding: 7px 12px; font-size: 12px; cursor: pointer; color: #000; text-decoration: none; display: inline-flex; align-items: center; }
+.btn { border: 1px solid #000; background: #FFF; padding: 7px 12px; font-size: 12px; cursor: pointer; color: #000; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
 .btn:hover:not(:disabled) { background: #000; color: #FFF; }
 .btn.primary { background: #000; color: #FFF; }
 .btn.primary:hover:not(:disabled) { background: #FF5722; border-color: #FF5722; }
@@ -578,7 +580,7 @@ select { border: 1px solid #000; background: #FFF; padding: 6px 8px; font-size: 
 .tile .k { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: #999; }
 .tile .v { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
 .tile .v small { font-size: 12px; color: #999; font-weight: 400; }
-.tile a { font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #000; }
+.tile a { font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #000; display: inline-flex; align-items: center; gap: 4px; }
 .tile .signer-key { font-size: 13px; font-weight: 500; }
 .meter { height: 4px; background: #EEE; display: block; }
 .meter span { display: block; height: 100%; background: #4CAF50; }
@@ -627,6 +629,7 @@ select { border: 1px solid #000; background: #FFF; padding: 6px 8px; font-size: 
 .hash { display: flex; gap: 6px; align-items: baseline; font-size: 11px; }
 .hash span { width: 28px; color: #999; flex: none; }
 .hash a, .hash code { color: #000; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hash a { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
 .state { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #333; border-top: 1px solid #EEE; padding-top: 6px; }
 
 .tabs { display: flex; border-bottom: 1px solid #000; gap: 0; }
@@ -669,7 +672,8 @@ select { border: 1px solid #000; background: #FFF; padding: 6px 8px; font-size: 
 .inspector { position: fixed; top: 64px; right: 0; bottom: 0; width: min(420px, 100vw); overflow-y: auto; z-index: 6;
   background: #FFF; border: none; border-left: 2px solid #000; box-shadow: -8px 0 24px rgba(0, 0, 0, .12); }
 .inspector h3 { text-transform: capitalize; }
-.close { border: none; background: none; font-size: 22px; line-height: 1; cursor: pointer; }
+.close { border: none; background: none; font-size: 22px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 2px; }
+.inline-ico { vertical-align: -2px; }
 .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .facts dt { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: #999; }
 .facts dd { font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
@@ -688,6 +692,6 @@ textarea { width: 100%; font-family: 'JetBrains Mono', monospace; font-size: 11p
 .result.verified { border-color: #4CAF50; background: #EEF7EE; }
 .result.mismatch { border-color: #F44336; background: #FDEDEC; }
 .result.pending { border-color: #FF9800; background: #FFF6E5; }
-.result a { color: #000; font-family: 'JetBrains Mono', monospace; }
+.result a { color: #000; font-family: 'JetBrains Mono', monospace; display: inline-flex; align-items: center; gap: 3px; }
 .graph-panel { gap: 10px; }
 </style>

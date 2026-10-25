@@ -202,6 +202,7 @@ class _Item:
     status: str = "pending"
     error: str | None = None
     graphiti_uuid: str | None = None
+    entities: list = field(default_factory=list)  # names Graphiti extracted from this chunk
 
 
 @dataclass
@@ -300,6 +301,7 @@ class GraphitiZepClient:
                         **types,
                     )
                     item.graphiti_uuid = result.episode.uuid
+                    item.entities = [n.name for n in (getattr(result, "nodes", None) or []) if getattr(n, "name", None)][:8]
                     item.status, item.error = "succeeded", None
                     break
                 except Exception as error:  # extraction errors from small local models
@@ -513,8 +515,15 @@ class _BatchApi:
     def _summary(batch: _Batch):
         done = sum(1 for i in batch.items if i.status == "succeeded")
         total = len(batch.items) or 1
+        working = next((i for i in batch.items if i.status == "processing"), None)
+        finished = [i for i in batch.items if i.status == "succeeded" and i.entities]
+        current = None
+        if working is not None or finished:
+            current = {"index": working.sequence_index + 1 if working else None, "total": len(batch.items),
+                       "preview": " ".join((working.data if working else "").split())[:140],
+                       "entities": finished[-1].entities if finished else []}
         return SimpleNamespace(
-            batch_id=batch.batch_id, status=batch.status, metadata=batch.metadata,
+            batch_id=batch.batch_id, status=batch.status, metadata=batch.metadata, current=current,
             progress=SimpleNamespace(percent_complete=100.0 * done / total, succeeded_items=done),
         )
 

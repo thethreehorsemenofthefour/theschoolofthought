@@ -555,6 +555,340 @@ Findings:
 `GET /api/audit/<sim>/reasoning-check` serves it to `/reasoning/<sim>`
 (`ReasoningCheckView.vue`), which the run bar links to once results exist.
 
+## 19. OpenRouter free models through one gateway
+
+Model calls now go to OpenRouter's free models (an organizer key) instead of Ollama.
+All callers speak the OpenAI API: the report agent, the config and profile generators,
+the OASIS agents through camel, the annotator and Graphiti. So they point
+`LLM_BASE_URL` at a gateway in the backend (`/llm/v1`, `app/api/llm_gateway.py`)
+rather than each learning about OpenRouter.
+
+- **Free only:** a model reaches OpenRouter only if its name ends in `:free`;
+  fallbacks without it are skipped, and anything else goes to the local server.
+  Spend stays at $0.
+- **Rotation:** free pools are shared and often rate-limited upstream, so a busy
+  model is rested for 60 s and the next one in `OPENROUTER_FREE_FALLBACKS` is
+  tried. A model that cannot turn off reasoning is skipped for the day.
+- **Reasoning off by default:** reasoning models spent a 300-token budget on
+  hidden reasoning and returned nothing. With `reasoning: {"enabled": false}` the
+  same call returns clean JSON in about 30 tokens.
+- **Quota:** the key allows 50 free-model requests a day (read from `/key`).
+  Once they are used, the gateway falls back to `LOCAL_LLM_MODEL` until 00:00 UTC,
+  or returns 429 if `OPENROUTER_LOCAL_FALLBACK=false`. It also stays under about
+  18 requests a minute.
+- **Checked live:** JSON (report and config generators), tool calls (agents) and
+  the annotator's JSON schema all work through the gateway. The free model's
+  stance tags are much more sensible than `llama3.2:1b`'s.
+- `GET /llm/status` reports the quota, spend, routing counts and the last
+  upstream error. Embeddings stay on Ollama.
+
+## 20. NVIDIA's API first, OpenRouter free models second
+
+OpenRouter's 50 free requests a day cannot carry a run. The gateway now also routes
+`nim:<model>` names to NVIDIA's API (`NVIDIA_API_KEY`, build.nvidia.com):
+
+- **Order:** NVIDIA (`LLM_MODEL_NAME`, then `NVIDIA_FALLBACKS`) → OpenRouter free
+  (`OPENROUTER_MODEL`, then `OPENROUTER_FREE_FALLBACKS`) → local. Only `nim:` names
+  reach NVIDIA and only `:free` names reach OpenRouter.
+- **Models, tested with this key:**
+  - `nemotron-3.5-super-vl-120b-a12b` (primary): JSON in 0.5 s, tool calls in 1.4 s,
+    strict JSON schemas work.
+  - `nemotron-3.5-lightning-30b-a3b`: JSON in 0.3 s.
+  - `deepseek-v4.1-flash`: sent no bytes in 4 minutes when tried, so it is last.
+  - `meta/llama-3.3-70b-instruct` is retired (410); `kimi-k2.6` and
+    `nemotron-3-super-120b` are not provisioned for the key (404).
+- **Thinking off:** NVIDIA's reasoning models also spent a 300-token budget on hidden
+  reasoning. The gateway sends `chat_template_kwargs: {"thinking": false}` (OpenRouter
+  gets `reasoning: {"enabled": false}`), each only to its own provider.
+- **Failures:** a model that stalls (timeout) is rested for 5 minutes, a rate-limited
+  one for 1 minute, and a retired or unprovisioned one for the day. The gateway stays
+  under about 35 NVIDIA requests a minute.
+- **Checked live through the gateway:** the report and config JSON, agent tool calls,
+  the annotator and Graphiti-style strict schemas are all served by NVIDIA; the
+  OpenRouter quota stays in reserve.
+
+## 21. Exact token use per run, and recovering from a crash
+
+**Token logging.** Every answered model call through the gateway appends a line to
+`backend/logs/llm_usage.jsonl` (`app/utils/llm_usage.py`): provider, model, the
+token counts the provider returned, and which part of MiroFish made the call,
+read from the request:
+- `agents`: it sends tools
+- `annotator`: it asks for the `annotations` schema
+- `knowledge_graph`: Graphiti's "Respond with a JSON object" prompts
+- `structured`: report and config JSON
+- `text`: anything else
+
+`GET /llm/usage?since=&until=` adds the counts up over a window, and
+`/llm/status` shows the totals since the gateway started.
+
+Each run in `/api/simulation/<sim>/runs` gets `tokens` (calls, in/out, by caller)
+for its window: its start to the next run's start, closed 30 minutes after it
+completes. The run bar shows the total, with the breakdown on hover. Runs that
+started before logging existed get no total rather than a partial one, using the
+`logging_started` marker the gateway writes when it starts. Streamed responses
+aren't counted; MiroFish's callers don't stream.
+
+**Before logging, an estimate** for one 10-round run: about 500–700 calls and
+1.5–2.5M tokens, almost all input.
+- **Agent turns:** about 6–8k tokens each. That's the system prompt (~350), the
+  tool list (710–1,600), the posts the agent reads (~84 tokens each) and its
+  last few turns.
+- **Graph updates:** each batch of 5 actions sets off a Graphiti update of
+  several calls.
+
+**Crash recovery (25 Oct 02:23).**
+- **What survived:** the machine went down while the 01:31 run's environment
+  waited for interviews. Both worlds had finished all 10 rounds at 01:48.
+- **The state file:** `run_state.json` was left as 47,611 zero bytes. It was
+  rebuilt from the action logs (`simulation_end` markers, counts, simulated
+  hours); the zeroed file is kept as `run_state.json.zeroed-by-crash`.
+- **The audit run:** closed with `mirofish_audit.cli recover`; 343 records, all
+  finalized.
+- **Restarting the services:** they now run as independent processes, logging to
+  `.local/logs/`, so they survive the chat session that started them. When
+  `Start-Process` launches WSL, the bash command must be one quoted argument;
+  otherwise bash runs only its first word, and the validator never started.
+
+## 22. Landing page: questions, deep research, brief; model profiles
+
+**The new start.** The landing page (`frontend/src/views/Home.vue`) no longer asks
+for an uploaded document. You describe the decision in a sentence or two:
+1. **Questions** (`POST /api/research/grill`): 4–6 questions specific to the
+   prompt (who decides, the real options, the horizon, how success is measured,
+   the worry, numbers only you know), each with suggested answers. You can skip them.
+2. **Research** (`POST /api/research/start`, polled at `GET /api/research/<task>`).
+   `app/services/research_agent.py` does the following:
+   - plans 8–10 searches and finds pages
+   - reads up to 12 of them, at most two per site
+   - extracts facts with exact quotes, keeping a fact only if its quote appears in the page
+   The page shows the plan, each search, each source's status and the fact count live.
+3. **Brief.** The writer returns structured JSON and the markdown is rendered in
+   code, with these sections: decision and options, cited background, key
+   numbers, 8–12 roles, assumptions A1…, the opening event and sources [S#].
+   - A number is kept only if its digits appear in a verified quote from the
+     source it cites; the page reports how many were removed.
+   - The review has tabs for Overview, Roles, Evidence (numbers, background,
+     sources with their quotes) and Markdown (editable).
+   - "Build the simulation" hands `brief.md` and the requirement to Step 1, as an
+     upload did before. Uploading your own files is still there.
+
+Dates: the prompts include today's date, so timelines are not anchored to the
+model's training year. The landing state survives a reload (session storage).
+
+**Search.** The search order depends on the profile:
+- Better profile: the model's hosted web search first, then DuckDuckGo Lite.
+- NVIDIA profile: DuckDuckGo Lite first, then the hosted search if one is
+  configured.
+- Wikipedia is the last resort in both.
+
+When DuckDuckGo answers with a bot check (HTTP 202, "anomaly"), it is left alone
+for 10 minutes rather than retried. Whatever finds a page, the page is fetched
+here, with a reader fallback for JavaScript pages, and every quote is checked
+against its text.
+
+**Model profiles** (`app/utils/model_profiles.py`, `GET/POST /api/settings/models`,
+the switch in the prompt box). The choice is stored in `uploads/settings.json`,
+so it reaches the simulation subprocesses too.
+- **NVIDIA:** each component keeps the `nim:` model its own setting names (what
+  every run so far used), with thinking off.
+- **Better models:** GPT-5.6 Luna on a Responses-API endpoint (`BETTER_BASE_URL`,
+  `BETTER_API_KEY`, `BETTER_MODEL`). Reasoning effort is set by role:
+  - orchestrator (research plan, brief, report agent): high
+  - reports and config JSON, and per-source summaries: medium
+  - agents' turns, the per-decision annotator and graph updates: low
+- **How a call finds its role:** callers send an `X-GoT-Role` header (`LLMClient(role=...)`),
+  otherwise the role is read from the request as for token logging.
+- **The client:** `app/utils/responses_client.py` translates chat requests
+  (system prompt, tools and tool results, JSON formats) to the Responses shape and
+  back, and assembles the stream. The endpoint only streams, and its final event
+  can arrive with an empty output.
+- **Fallback:** if Luna does not answer, that model rests and the call goes to
+  the NVIDIA model the caller asked for.
+
+**Where the persona lives** (asked during this change): in each agent's system
+prompt, about 350 tokens. Every agent call resends it with the tool list and the
+last `AGENT_MEMORY_WINDOW` turns, which is why agent calls are 6–8k tokens. The
+better endpoint reports cached input tokens, so the repeated prefix is cheaper
+there.
+
+**Rebrand.** Every page header shows the GitOfThought mark (`components/BrandMark.vue`).
+The tab title, favicon, locale strings and the chain link no longer say MiroFish
+or use an emoji. Internal names (the `mirofish_audit` package, graph ids) are unchanged.
+
+**Frontend API base.** Calls go to the same origin by default, through Vite's
+`/api` proxy, instead of `http://localhost:5001`. A tunnelled dev server (the
+`allowedHosts` entry in `vite.config.js`) therefore works from another machine.
+`VITE_API_BASE_URL` still overrides it.
+
+**The cast.** The brief now casts roles the way the hand-written seed did: the
+people who would talk about the decision in public and react to each other.
+- **The mix:** 2–3 people inside the decision-maker's team with different
+  incentives, competitors' operators, at least one group of customers or traders,
+  infrastructure people, one regulator, an analyst and commentators.
+- **Institutions:** at most three roles may be institutions with no person behind them.
+- **Entity types:** each role carries a specific `type` (for example "Arbitrageur"
+  or "Routing analyst"), shown on the role cards and written into "Who is involved"
+  for Step 1's ontology.
+- **Result:** for the prop-AMM prompt, the earlier cast was mostly regulators and
+  issuers. It is now the desk's CIO, quant and risk officer, the rival prop-AMM
+  operators, Jupiter's routing team, a Coinbase rep, RPC operators, auditors, a
+  regulator, an analyst and commentators.
+
+**Luna and JSON mode.** The Responses endpoint rejects `json_object` output unless
+the word "json" is in the input messages. Our callers say it in the system prompt,
+which becomes `instructions`. Until this was fixed, every JSON call failed, and
+the failure benched Luna for two minutes, so most "Better models" calls quietly
+fell back to NVIDIA. Two changes:
+- The client adds a one-line developer note when needed.
+- A rejected request (`invalid_request_error`, reported as 400) no longer benches the model.
+
+After the fix, a full Better-profile run made 13 of 13 calls on Luna (3 on high
+effort, 10 on medium) and produced 12 roles, 7 sourced numbers and 47 verified facts.
+
+**Demo page** (`/demo`, the DEMO link in the landing navbar; `views/DemoView.vue`,
+`demo/keyDemo.js`, `demo/chainMath.js`). This is a scripted run of "Is 4 a good
+private key?", told as a scroll-through story:
+- **The flow:** prompt, questions, research, cast, three simulated rounds, the
+  chain, then the verdict. A simulated eMudhra says yes; everyone else says no.
+- **Live in the browser:**
+  - **Key search:** finds key 4 on the fourth guess, using real secp256k1 maths
+    (k·G for k = 1, 2, 3…).
+  - **Merkle blocks:** each round's block is built with the same rules as
+    `mirofish_audit/merkle.py`. The roots match the Python implementation.
+- **Try it:** you can verify any record's proof path against the anchored root,
+  or edit a record and watch verification fail.
+- **What is scripted:** the agents, the sources and the transaction signatures.
+  The page says so.
+
+## 23. Stance under GPT, 25-round cap, history from the start, run page cleanup
+
+**Stance 0.0 under GPT.** In the first GPT-5.6 Luna run, 88 of 92 annotations had
+stance exactly 0.0. The annotator worked: main points and assumptions were fine.
+The stance instruction ended "0 if neutral or unrelated", and on low effort Luna
+used that for every hedged decision. The question had several options, which
+made it worse.
+- **The new instruction:** it defines for and against relative to the proposal as
+  stated, asks for the whole range (mild 0.2–0.4, clear 0.5–0.8), counts
+  reservations and calls for more evidence as a slight lean against, and allows
+  exactly 0 only for decisions that don't bear on the question.
+- **Tested on 10 real decisions from that run:** they went from all 0.0 to −0.1
+  to −0.4, matching their content. Made-up decisions that were strongly for,
+  mildly for and unrelated scored 0.9, 0.6 and 0.0.
+
+**At most 25 rounds.** Generated time plans can ask for 168 hours at 60 minutes
+per round, and with no custom count the runner ran all 168.
+- **The cap:** `SimulationRunner.start_simulation` now caps every run at
+  `max_rounds_limit()` (`SIMULATION_MAX_ROUNDS`, default 25) and always passes
+  `--max-rounds`.
+- **Step 2:** shows the capped number, and its slider runs 5–25 (10 recommended).
+- **Why truncating is safe:** nothing in the run loop is scheduled by hour; initial
+  posts go out in round 0.
+
+**History from the start** (`GET /api/history`, `app/api/history.py`; the rebuilt
+`components/HistoryDatabase.vue`). One list, newest first, holding:
+- **Research briefs:** each job is saved to `uploads/research/<id>.json` when it
+  starts, with progress and the finished result. A brief stays listed until it is
+  launched (`POST /api/research/<id>/launched`). Opening it goes to `/?brief=<id>`.
+  A job whose server restarted mid-run shows as interrupted. A finished brief
+  reopens after a restart, because `GET /api/research/<id>` falls back to the saved file.
+- **Projects without a simulation yet:** graph building, graph ready or failed.
+  Titles come from the brief's first heading when the project was never named.
+- **Simulations:** as before.
+
+Cards show the stage with a Phosphor icon and link to each step. The list refreshes
+every 8 seconds.
+
+**Run page and step pages.**
+- **One status line:** the two per-world status cards (Info Plaza, Topic Community)
+  became one line: round, simulated time and actions. Both worlds always run
+  together, so the per-world counts in the feed header went too.
+- **The feed is a chat:** oldest first, the side changes when the speaker changes,
+  bubbles overlap slightly, and it follows new messages while you are at the bottom.
+- **No separate log panels:** the "Simulation monitor" (Step 3), the "System dashboard" (Steps 1 and 2) and
+  the "Console output" (Step 4) are gone; Step 4 no longer polls the console log.
+- **Step 2:** the per-world recommendation cards are gone too; both worlds always run.
+- **Resizable split:** the graph and workbench divider can be dragged on every step
+  page (`composables/splitPane.js`). It is remembered in the browser; arrow keys
+  nudge it and a double-click resets it.
+- **No language dropdown:** removed from the headers (English only).
+- **Landing page:** the text describing the models and the rail's Models block are
+  gone; only the switch remains.
+
+**Icons.** Unicode symbols used as icons (arrows, ◆ ◇ ◈, ⛓, ✓ ✕, ▶, ●, ↻, ⚠ and
+emoji) are replaced by `@phosphor-icons/vue`. Typographic characters that are
+content are kept: the multiplication sign in numbers, superscripts, "‖" in hash
+notation, dashes and quotes.
+
+## 24. School of Thought, Gemini, and a quieter UI
+
+**Name.** The product is now **School of Thought** in the UI: wordmark, tab title,
+landing and demo copy, locale strings and the transaction view. Internal names stay
+(`mirofish_audit`, the `GOT1` memo prefix, graph ids).
+
+**Gemini instead of NVIDIA** (`gemini:<model>` in the gateway).
+- **The default profile is now "Gemini":** `.env` points `LLM_MODEL_NAME`,
+  `GRAPHITI_LLM_MODEL` and `ANNOTATOR_MODEL_NAME` at `gemini:gemini-3.1-flash-lite`.
+  Calls go to Google's OpenAI-compatible endpoint with `GEMINI_API_KEY`, and
+  `reasoning_effort: "none"` keeps thinking off.
+- **Tested on that endpoint:** plain text, JSON object, JSON schema (the annotator)
+  and two-turn tool calls without echoing Gemini's thought signatures. Each answered
+  in about 0.5–0.8 s.
+- **Fallback:** if Gemini fails, the call goes to `GEMINI_FALLBACK_MODEL` (NVIDIA
+  Nemotron by default), then OpenRouter, then local. Rate limits and outages rest
+  the model; a rejected request (400/422) does not. `GEMINI_RPM` (default 120)
+  paces calls.
+- **Old settings:** a saved `"nvidia"` setting reads as `"gemini"`.
+
+**Run bar** (`RunBar.vue`).
+- **Runs:** numbered in start order ("Run 3 · 25 Oct, 04:23") with a short line
+  underneath (round, actions, tokens). Status is a coloured dot with the word in a
+  tooltip, and there are no tags.
+- **Blocks:** small tiles whose left edge shows chain state (finalized green, sent
+  amber, pending dashed grey). The stance ticker is gone.
+- **Moved:** the finalized count moved to the sidebar; the bar keeps an icon-only
+  chain button. The Reasoning check link moved to the demo.
+- **Layout:** everything sits on one 52px line.
+
+**Sidebar** (`Inspector.vue`, `TxDetail.vue`, `FullChain.vue`, `BlockTree.vue`, ...).
+- **Width:** set by dragging its left edge (360px up to 900px or 70% of the window),
+  saved in the browser; the wide/narrow toggle is gone.
+- **Chain state is colour, not ticks or "finalized" tags:** finalized `#2F7D4F`, sent
+  `#B7791F`, failed `#B42318`, not on chain grey.
+- **Checks:** the list of passing checks is gone. Only failures show, as one red notice.
+- **Merkle tree:** drawn at its real width, so the selection ring is centred on the node.
+- **"This run" overview:** one stat row led by the on-chain count, the question,
+  stance bars with a compact key, and "Most affected" as one-line rows.
+
+**Graph panel.**
+- **Removed:** the title, the entity-type legend and the "Some content is still
+  processing" toast.
+- **Links:** one row: `SR | S | A`, a Labels switch, and "17/44 links · 19/84 facts".
+
+**Report (Step 4).**
+- **Right column removed:** the section steps, timings and the event log are gone.
+- **Report:** a 760px column in Space Grotesk; nothing switches to serif.
+- **Progress:** while writing, one line ("Writing section 3 of 6") with a thin bar.
+- **Next step:** "Chat with the agents" appears when the report is done.
+
+**Elsewhere.**
+- **Headers:** the step headers show only "Step N/5"; the step name and status are gone.
+- **Chat:** messages from different speakers are spaced apart instead of overlapping.
+- **History:** cards drop the separate "Run" action, because "Agents" opens the run once there is one.
+
+**Demo.**
+- **Colours:** cobalt replaces orange, and the DEMO pill is neutral.
+- **Intro:** "One security authority seems to believe so. Cryptographers, browsers,
+  auditors and anyone with a brain say no. Let's ask the School of Thought to have
+  swarmlings represent their views."
+- **Chapter 01:** now "2 be or not 2 be. That is the question."
+- **Removed:** the eyebrow, the scripted-demo note and two chapter captions.
+- **Outline:** vertically centred.
+- **Chapter 08, Reasoning check:** the headline numbers come live from the newest run
+  that published one (a hint changed 32% of answers against 28% for a neutral
+  sentence; none of the changed answers mentioned it; 86% were readable from
+  activations before reasoning). It links to the full page.
+
 ## File inventory relative to the baseline
 
 | Changed original files | Change |

@@ -2,17 +2,20 @@
   <!-- With a simulation: open its full chain in the side panel; otherwise list all chains -->
   <button v-if="simulationId" type="button" class="chain-link" :title="title" @click="openAudit(simulationId, { type: 'chain' })">
     <span class="dot" :class="state"></span>
-    <span class="text">⛓ Chain</span>
+    <PhLinkSimple class="icon" :size="14" aria-hidden="true" />
+    <span class="text">Chain</span>
     <span v-if="count" class="count">{{ count }}</span>
   </button>
   <router-link v-else :to="target" class="chain-link" :title="title">
     <span class="dot" :class="state"></span>
-    <span class="text">⛓ Chain</span>
+    <PhLinkSimple class="icon" :size="14" aria-hidden="true" />
+    <span class="text">Chain</span>
   </router-link>
 </template>
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { PhLinkSimple } from '@phosphor-icons/vue'
 import { peekChain } from '../../api/audit'
 import { openAudit } from '../../composables/auditTrail'
 
@@ -51,6 +54,7 @@ watch(() => props.simulationId, load)
 }
 .chain-link:hover { background: #000; color: #FFF; }
 .chain-link:focus-visible { outline: 2px solid #FF5722; outline-offset: 2px; }
+.icon { flex: none; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: #BDBDBD; }
 .dot.finalized { background: #4CAF50; }
 .dot.pending { background: #FF9800; animation: pulse 1.2s infinite; }

@@ -3,7 +3,7 @@
     <!-- Header -->
     <header class="app-header">
       <div class="header-left">
-        <div class="brand" @click="router.push('/')">MIROFISH</div>
+        <div class="brand" @click="router.push('/')"><BrandMark /></div>
       </div>
       
       <div class="header-center">
@@ -21,17 +21,9 @@
       </div>
 
       <div class="header-right">
-        <LanguageSwitcher />
-        <div class="step-divider"></div>
         <div class="workflow-step">
           <span class="step-num">Step {{ currentStep }}/5</span>
-          <span class="step-name">{{ $tm('main.stepNames')[currentStep - 1] }}</span>
         </div>
-        <div class="step-divider"></div>
-        <span class="status-indicator" :class="statusClass">
-          <span class="dot"></span>
-          {{ statusText }}
-        </span>
       </div>
     </header>
 
@@ -39,7 +31,7 @@
     <ProjectSimulations :project-id="currentProjectId" @latest="id => latestSimulationId = id" />
 
     <!-- Main Content Area -->
-    <main class="content-area">
+    <main class="content-area" :class="{ dragging }">
       <!-- Left Panel: Graph -->
       <div class="panel-wrapper left" :style="leftPanelStyle">
         <GraphPanel
@@ -53,6 +45,22 @@
       </div>
 
       <!-- Right Panel: Step Components -->
+      <div
+        v-if="viewMode === 'split'"
+        class="split-handle"
+        :style="handleStyle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize panels"
+        :aria-valuenow="Math.round(splitRatio * 100)"
+        tabindex="0"
+        title="Drag to resize; double-click to reset"
+        @pointerdown.prevent="startDrag"
+        @dblclick="resetSplit"
+        @keydown.left.prevent="nudge(-0.04)"
+        @keydown.right.prevent="nudge(0.04)"
+      ><span class="grip"></span></div>
+
       <div class="panel-wrapper right" :style="rightPanelStyle">
         <!-- Step 1: Graph Build -->
         <Step1GraphBuild 
@@ -81,6 +89,8 @@
 </template>
 
 <script setup>
+import { useSplitPane } from '../composables/splitPane'
+import BrandMark from '../components/BrandMark.vue'
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -89,7 +99,6 @@ import Step1GraphBuild from '../components/Step1GraphBuild.vue'
 import Step2EnvSetup from '../components/Step2EnvSetup.vue'
 import { generateOntology, getProject, buildGraph, getTaskStatus, getGraphData } from '../api/graph'
 import { getPendingUpload, clearPendingUpload } from '../store/pendingUpload'
-import LanguageSwitcher from '../components/LanguageSwitcher.vue'
 import ProjectSimulations from '../components/ProjectSimulations.vue'
 
 const route = useRoute()
@@ -121,17 +130,7 @@ let pollTimer = null
 let graphPollTimer = null
 
 // --- Computed Layout Styles ---
-const leftPanelStyle = computed(() => {
-  if (viewMode.value === 'graph') return { width: '100%', opacity: 1, transform: 'translateX(0)' }
-  if (viewMode.value === 'workbench') return { width: '0%', opacity: 0, transform: 'translateX(-20px)' }
-  return { width: '50%', opacity: 1, transform: 'translateX(0)' }
-})
-
-const rightPanelStyle = computed(() => {
-  if (viewMode.value === 'workbench') return { width: '100%', opacity: 1, transform: 'translateX(0)' }
-  if (viewMode.value === 'graph') return { width: '0%', opacity: 0, transform: 'translateX(20px)' }
-  return { width: '50%', opacity: 1, transform: 'translateX(0)' }
-})
+const { leftPanelStyle, rightPanelStyle, handleStyle, startDrag, nudge, resetSplit, dragging, splitRatio } = useSplitPane(viewMode)
 
 // --- Status Computed ---
 const statusClass = computed(() => {
@@ -349,7 +348,7 @@ const pollTaskStatus = async (taskId) => {
         addLog(task.message)
       }
       
-      buildProgress.value = { progress: task.progress || 0, message: task.message }
+      buildProgress.value = { progress: task.progress || 0, message: task.message, current: task.progress_detail?.current || null }
       
       if (task.status === 'completed') {
         addLog('Graph build task completed.')

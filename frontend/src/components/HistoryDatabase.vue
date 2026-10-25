@@ -1,1383 +1,239 @@
 <template>
-  <div 
-    class="history-database"
-    :class="{ 'no-projects': projects.length === 0 && !loading }"
-    ref="historyContainer"
-  >
-    <!-- Background decoration: tech grid lines (only shown when there are projects) -->
-    <div v-if="projects.length > 0 || loading" class="tech-grid-bg">
-      <div class="grid-pattern"></div>
-      <div class="gradient-overlay"></div>
+  <section class="history" aria-labelledby="history-title">
+    <div class="head">
+      <h2 id="history-title" class="title">History</h2>
+      <span v-if="items.length" class="count">{{ items.length }}</span>
+      <span class="spacer"></span>
+      <button v-if="items.length > PAGE" type="button" class="link-btn" @click="showAll = !showAll">
+        {{ showAll ? 'Show fewer' : `Show all ${items.length}` }}
+      </button>
     </div>
 
-    <!-- Header -->
-    <div class="section-header">
-      <div class="section-line"></div>
-      <span class="section-title">{{ $t('history.title') }}</span>
-      <div class="section-line"></div>
-    </div>
-
-    <!-- Card container (only shown when there are projects) -->
-    <div v-if="projects.length > 0" class="cards-container" :class="{ expanded: isExpanded }" :style="containerStyle">
-      <div 
-        v-for="(project, index) in projects" 
-        :key="project.simulation_id"
-        class="project-card"
-        :class="{ expanded: isExpanded, hovering: hoveringCard === index }"
-        :style="getCardStyle(index)"
-        @mouseenter="hoveringCard = index"
-        @mouseleave="hoveringCard = null"
-        @click="navigateToProject(project)"
-      >
-        <!-- Card header: simulation_id and feature availability -->
-        <div class="card-header">
-          <span class="card-id">{{ formatSimulationId(project.simulation_id) }}</span>
-          <div class="card-status-icons">
-            <span 
-              class="status-icon" 
-              :class="{ available: project.project_id, unavailable: !project.project_id }"
-              :title="$t('history.graphBuild')"
-            >◇</span>
-            <span 
-              class="status-icon available" 
-              :title="$t('history.envSetup')"
-            >◈</span>
-            <span 
-              class="status-icon" 
-              :class="{ available: project.report_id, unavailable: !project.report_id }"
-              :title="$t('history.analysisReport')"
-            >◆</span>
-          </div>
-        </div>
-
-        <!-- File list area -->
-        <div class="card-files-wrapper">
-          <!-- Corner decoration - viewfinder style -->
-          <div class="corner-mark top-left-only"></div>
-          
-          <!-- File list -->
-          <div class="files-list" v-if="project.files && project.files.length > 0">
-            <div 
-              v-for="(file, fileIndex) in project.files.slice(0, 3)" 
-              :key="fileIndex"
-              class="file-item"
-            >
-              <span class="file-tag" :class="getFileType(file.filename)">{{ getFileTypeLabel(file.filename) }}</span>
-              <span class="file-name">{{ truncateFilename(file.filename, 20) }}</span>
-            </div>
-            <!-- Show a hint if there are more files -->
-            <div v-if="project.files.length > 3" class="files-more">
-              {{ $t('history.moreFiles', { count: project.files.length - 3 }) }}
-            </div>
-          </div>
-          <!-- Placeholder when there are no files -->
-          <div class="files-empty" v-else>
-            <span class="empty-file-icon">◇</span>
-            <span class="empty-file-text">{{ $t('history.noFiles') }}</span>
-          </div>
-        </div>
-
-        <!-- Card title (first 20 chars of the simulation requirement) -->
-        <h3 class="card-title">{{ getSimulationTitle(project.simulation_requirement) }}</h3>
-
-        <!-- Card description (simulation requirement) -->
-        <p class="card-desc">{{ truncateText(project.simulation_requirement, 55) }}</p>
-
-        <!-- Card footer -->
-        <div class="card-footer">
-          <div class="card-datetime">
-            <span class="card-date">{{ formatDate(project.created_at) }}</span>
-            <span class="card-time">{{ formatTime(project.created_at) }}</span>
-          </div>
-          <span class="card-progress" :class="getProgressClass(project)">
-            <span class="status-dot">●</span> {{ formatRounds(project) }}
-          </span>
-        </div>
-        
-        <!-- Bottom accent line (expands on hover) -->
-        <div class="card-bottom-line"></div>
+    <div v-if="loading && !items.length" class="grid" aria-busy="true">
+      <div v-for="i in 3" :key="i" class="card skeleton-card">
+        <span class="skeleton" style="width: 40%; height: 22px"></span>
+        <span class="skeleton" style="width: 85%; height: 18px"></span>
+        <span class="skeleton" style="width: 70%; height: 14px"></span>
       </div>
     </div>
 
-    <!-- Loading state -->
-    <div v-if="loading" class="loading-state">
-      <span class="loading-spinner"></span>
-      <span class="loading-text">{{ $t('history.loadingText') }}</span>
+    <p v-else-if="error && !items.length" class="empty">
+      <PhWarningCircle :size="18" />History is unavailable: {{ error }}
+    </p>
+
+    <div v-else-if="!items.length" class="empty-state">
+      <PhClock :size="22" />
+      <p>Nothing here yet. Every brief, project and run appears here as soon as it starts.</p>
     </div>
 
-    <!-- History replay detail modal -->
-    <Teleport to="body">
-      <Transition name="modal">
-        <div v-if="selectedProject" class="modal-overlay" @click.self="closeModal">
-          <div class="modal-content">
-            <!-- Modal header -->
-            <div class="modal-header">
-              <div class="modal-title-section">
-                <span class="modal-id">{{ formatSimulationId(selectedProject.simulation_id) }}</span>
-                <span class="modal-progress" :class="getProgressClass(selectedProject)">
-                  <span class="status-dot">●</span> {{ formatRounds(selectedProject) }}
-                </span>
-                <span class="modal-create-time">{{ formatDate(selectedProject.created_at) }} {{ formatTime(selectedProject.created_at) }}</span>
-              </div>
-              <button class="modal-close" @click="closeModal">×</button>
-            </div>
-
-            <!-- Modal body -->
-            <div class="modal-body">
-              <!-- Simulation requirement -->
-              <div class="modal-section">
-                <div class="modal-label">{{ $t('history.simRequirement') }}</div>
-                <div class="modal-requirement">{{ selectedProject.simulation_requirement || $t('common.none') }}</div>
-              </div>
-
-              <!-- File list -->
-              <div class="modal-section">
-                <div class="modal-label">{{ $t('history.relatedFiles') }}</div>
-                <div class="modal-files" v-if="selectedProject.files && selectedProject.files.length > 0">
-                  <div v-for="(file, index) in selectedProject.files" :key="index" class="modal-file-item">
-                    <span class="file-tag" :class="getFileType(file.filename)">{{ getFileTypeLabel(file.filename) }}</span>
-                    <span class="modal-file-name">{{ file.filename }}</span>
-                  </div>
-                </div>
-                <div class="modal-empty" v-else>{{ $t('history.noRelatedFiles') }}</div>
-              </div>
-            </div>
-
-            <!-- Simulation replay divider -->
-            <div class="modal-divider">
-              <span class="divider-line"></span>
-              <span class="divider-text">{{ $t('history.replayTitle') }}</span>
-              <span class="divider-line"></span>
-            </div>
-
-            <!-- Navigation buttons -->
-            <div class="modal-actions">
-              <button 
-                class="modal-btn btn-project" 
-                @click="goToProject"
-                :disabled="!selectedProject.project_id"
-              >
-                <span class="btn-step">Step1</span>
-                <span class="btn-icon">◇</span>
-                <span class="btn-text">{{ $t('history.step1Button') }}</span>
-              </button>
-              <button 
-                class="modal-btn btn-simulation" 
-                @click="goToSimulation"
-              >
-                <span class="btn-step">Step2</span>
-                <span class="btn-icon">◈</span>
-                <span class="btn-text">{{ $t('history.step2Button') }}</span>
-              </button>
-              <button
-                class="modal-btn btn-run"
-                @click="goToRun"
-                :disabled="!selectedProject.runner_status || selectedProject.runner_status === 'idle'"
-              >
-                <span class="btn-step">Step3</span>
-                <span class="btn-icon">▶</span>
-                <span class="btn-text">View run</span>
-              </button>
-              <button
-                class="modal-btn btn-report"
-                @click="goToReport"
-                :disabled="!selectedProject.report_id"
-              >
-                <span class="btn-step">Step4</span>
-                <span class="btn-icon">◆</span>
-                <span class="btn-text">{{ $t('history.step4Button') }}</span>
-              </button>
-              <button
-                class="modal-btn btn-chain"
-                @click="goToChain"
-              >
-                <span class="btn-step">Audit</span>
-                <span class="btn-icon">⛓</span>
-                <span class="btn-text">Solana chain</span>
-              </button>
-            </div>
-            <div class="modal-playback-hint">
-              <span class="hint-text">Opening a run shows it as it is; nothing restarts. Every agent decision is anchored on Solana.</span>
-            </div>
-          </div>
+    <ul v-else class="grid">
+      <li v-for="(it, i) in shown" :key="keyOf(it)" class="card" :class="stage(it).tone" :style="{ '--i': i }">
+        <button type="button" class="card-main" @click="open(it, primary(it))">
+          <span class="pill" :class="stage(it).tone">
+            <component :is="stage(it).icon" :size="14" :class="{ spin: stage(it).tone === 'live' && stage(it).icon === PhCircleNotch }" />
+            {{ stage(it).label }}
+          </span>
+          <span class="card-title">{{ titleOf(it) }}</span>
+          <span class="card-desc">{{ descOf(it) }}</span>
+          <span v-if="progressOf(it) !== null" class="bar" aria-hidden="true">
+            <span class="bar-fill" :style="{ transform: `scaleX(${progressOf(it)})` }"></span>
+          </span>
+          <span class="card-foot">
+            <span class="when">{{ when(it.sort_at || it.created_at) }}</span>
+            <span class="kind">{{ kindLabel(it) }}</span>
+          </span>
+        </button>
+        <div class="actions">
+          <button v-for="a in actions(it)" :key="a.id" type="button" class="action" :disabled="a.disabled"
+                  :title="a.label" @click="open(it, a.id)">
+            <component :is="a.icon" :size="15" />
+            <span>{{ a.label }}</span>
+          </button>
         </div>
-      </Transition>
-    </Teleport>
-  </div>
+      </li>
+    </ul>
+  </section>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, onActivated, watch, nextTick } from 'vue'
-import { useRouter, useRoute } from 'vue-router'
-import { useI18n } from 'vue-i18n'
-import { getSimulationHistory } from '../api/simulation'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import {
+  PhArrowRight, PhChartBar, PhCheckCircle, PhCircleNotch, PhClock, PhFileText, PhGraph, PhLinkSimple,
+  PhPlayCircle, PhStop, PhUsers, PhWarningCircle
+} from '@phosphor-icons/vue'
+import { getHistory } from '../api/history'
 
 const router = useRouter()
-const route = useRoute()
-const { t } = useI18n()
-
-// State
-const projects = ref([])
+const PAGE = 8
+const items = ref([])
 const loading = ref(true)
-const isExpanded = ref(false)
-const hoveringCard = ref(null)
-const historyContainer = ref(null)
-const selectedProject = ref(null)  // Currently selected project (for the modal)
-let observer = null
-let isAnimating = false  // Animation lock to prevent flicker
-let expandDebounceTimer = null  // Debounce timer
-let pendingState = null  // Pending target state
+const error = ref('')
+const showAll = ref(false)
+let timer = null
 
-// Card layout config - wider proportions
-const CARDS_PER_ROW = 4
-const CARD_WIDTH = 280  
-const CARD_HEIGHT = 280 
-const CARD_GAP = 24
+const shown = computed(() => (showAll.value ? items.value : items.value.slice(0, PAGE)))
 
-// Dynamically computed container height style
-const containerStyle = computed(() => {
-  if (!isExpanded.value) {
-    // Collapsed: fixed height
-    return { minHeight: '420px' }
-  }
-  
-  // Expanded: height based on card count
-  const total = projects.value.length
-  if (total === 0) {
-    return { minHeight: '280px' }
-  }
-  
-  const rows = Math.ceil(total / CARDS_PER_ROW)
-  // Required height: rows * card height + (rows - 1) * gap + a little bottom padding
-  const expandedHeight = rows * CARD_HEIGHT + (rows - 1) * CARD_GAP + 10
-  
-  return { minHeight: `${expandedHeight}px` }
-})
-
-// Get card style
-const getCardStyle = (index) => {
-  const total = projects.value.length
-  
-  if (isExpanded.value) {
-    // Expanded: grid layout
-    const transition = 'transform 700ms cubic-bezier(0.23, 1, 0.32, 1), opacity 700ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 0.3s ease, border-color 0.3s ease'
-
-    const col = index % CARDS_PER_ROW
-    const row = Math.floor(index / CARDS_PER_ROW)
-    
-    // Count cards in the current row so each row is centered
-    const currentRowStart = row * CARDS_PER_ROW
-    const currentRowCards = Math.min(CARDS_PER_ROW, total - currentRowStart)
-    
-    const rowWidth = currentRowCards * CARD_WIDTH + (currentRowCards - 1) * CARD_GAP
-    
-    const startX = -(rowWidth / 2) + (CARD_WIDTH / 2)
-    const colInRow = index % CARDS_PER_ROW
-    const x = startX + colInRow * (CARD_WIDTH + CARD_GAP)
-    
-    // Expand downward, adding space below the header
-    const y = 20 + row * (CARD_HEIGHT + CARD_GAP)
-
-    return {
-      transform: `translate(${x}px, ${y}px) rotate(0deg) scale(1)`,
-      zIndex: 100 + index,
-      opacity: 1,
-      transition: transition
-    }
-  } else {
-    // Collapsed: fanned stack
-    const transition = 'transform 700ms cubic-bezier(0.23, 1, 0.32, 1), opacity 700ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 0.3s ease, border-color 0.3s ease'
-
-    const centerIndex = (total - 1) / 2
-    const offset = index - centerIndex
-    
-    const x = offset * 35
-    // Start position: close to the header with some spacing
-    const y = 25 + Math.abs(offset) * 8
-    const r = offset * 3
-    const s = 0.95 - Math.abs(offset) * 0.05
-    
-    return {
-      transform: `translate(${x}px, ${y}px) rotate(${r}deg) scale(${s})`,
-      zIndex: 10 + index,
-      opacity: 1,
-      transition: transition
-    }
-  }
-}
-
-// Get CSS class based on round progress
-const getProgressClass = (simulation) => {
-  const current = simulation.current_round || 0
-  const total = simulation.total_rounds || 0
-  
-  if (total === 0 || current === 0) {
-    // Not started
-    return 'not-started'
-  } else if (current >= total) {
-    // Completed
-    return 'completed'
-  } else {
-    // In progress
-    return 'in-progress'
-  }
-}
-
-// Format date (date part only)
-const formatDate = (dateStr) => {
-  if (!dateStr) return ''
+async function load () {
   try {
-    const date = new Date(dateStr)
-    // Use local date components (like formatTime below) so the displayed day
-    // matches the displayed time. toISOString() converts to UTC and can show
-    // the wrong day for non-UTC clients near midnight.
-    const year = date.getFullYear()
-    const month = String(date.getMonth() + 1).padStart(2, '0')
-    const day = String(date.getDate()).padStart(2, '0')
-    return `${year}-${month}-${day}`
-  } catch {
-    return dateStr?.slice(0, 10) || ''
-  }
-}
-
-// Format time (HH:mm)
-const formatTime = (dateStr) => {
-  if (!dateStr) return ''
-  try {
-    const date = new Date(dateStr)
-    const hours = date.getHours().toString().padStart(2, '0')
-    const minutes = date.getMinutes().toString().padStart(2, '0')
-    return `${hours}:${minutes}`
-  } catch {
-    return ''
-  }
-}
-
-// Truncate text
-const truncateText = (text, maxLength) => {
-  if (!text) return ''
-  return text.length > maxLength ? text.slice(0, maxLength) + '...' : text
-}
-
-// Build a title from the simulation requirement (first 20 chars)
-const getSimulationTitle = (requirement) => {
-  if (!requirement) return t('history.untitledSimulation')
-  const title = requirement.slice(0, 20)
-  return requirement.length > 20 ? title + '...' : title
-}
-
-// Format simulation_id for display (first 6 chars)
-const formatSimulationId = (simulationId) => {
-  if (!simulationId) return 'SIM_UNKNOWN'
-  const prefix = simulationId.replace('sim_', '').slice(0, 6)
-  return `SIM_${prefix.toUpperCase()}`
-}
-
-// Format rounds display (current/total)
-const formatRounds = (simulation) => {
-  const current = simulation.current_round || 0
-  const total = simulation.total_rounds || 0
-  if (total === 0) return t('history.notStarted')
-  return t('history.roundsProgress', { current, total })
-}
-
-// Get file type (for styling)
-const getFileType = (filename) => {
-  if (!filename) return 'other'
-  const ext = filename.split('.').pop()?.toLowerCase()
-  const typeMap = {
-    'pdf': 'pdf',
-    'doc': 'doc', 'docx': 'doc',
-    'xls': 'xls', 'xlsx': 'xls', 'csv': 'xls',
-    'ppt': 'ppt', 'pptx': 'ppt',
-    'txt': 'txt', 'md': 'txt', 'json': 'code',
-    'jpg': 'img', 'jpeg': 'img', 'png': 'img', 'gif': 'img',
-    'zip': 'zip', 'rar': 'zip', '7z': 'zip'
-  }
-  return typeMap[ext] || 'other'
-}
-
-// Get file type label text
-const getFileTypeLabel = (filename) => {
-  if (!filename) return 'FILE'
-  const ext = filename.split('.').pop()?.toUpperCase()
-  return ext || 'FILE'
-}
-
-// Truncate filename (keep extension)
-const truncateFilename = (filename, maxLength) => {
-  if (!filename) return t('history.unknownFile')
-  if (filename.length <= maxLength) return filename
-  
-  const ext = filename.includes('.') ? '.' + filename.split('.').pop() : ''
-  const nameWithoutExt = filename.slice(0, filename.length - ext.length)
-  const truncatedName = nameWithoutExt.slice(0, maxLength - ext.length - 3) + '...'
-  return truncatedName + ext
-}
-
-// Open project detail modal
-const navigateToProject = (simulation) => {
-  selectedProject.value = simulation
-}
-
-// Close modal
-const closeModal = () => {
-  selectedProject.value = null
-}
-
-// Navigate to graph build page (Project)
-const goToProject = () => {
-  if (selectedProject.value?.project_id) {
-    router.push({
-      name: 'Process',
-      params: { projectId: selectedProject.value.project_id }
-    })
-    closeModal()
-  }
-}
-
-// Navigate to environment setup page (Simulation)
-const goToSimulation = () => {
-  if (selectedProject.value?.simulation_id) {
-    router.push({
-      name: 'Simulation',
-      params: { simulationId: selectedProject.value.simulation_id }
-    })
-    closeModal()
-  }
-}
-
-// Navigate to the run page; it shows the existing run rather than restarting it
-const goToRun = () => {
-  if (selectedProject.value?.simulation_id) {
-    router.push({ name: 'SimulationRun', params: { simulationId: selectedProject.value.simulation_id } })
-    closeModal()
-  }
-}
-
-// Navigate to the Solana audit chain of this simulation
-const goToChain = () => {
-  if (selectedProject.value?.simulation_id) {
-    router.push({ name: 'Chain', params: { simulationId: selectedProject.value.simulation_id } })
-    closeModal()
-  }
-}
-
-// Navigate to analysis report page (Report)
-const goToReport = () => {
-  if (selectedProject.value?.report_id) {
-    router.push({
-      name: 'Report',
-      params: { reportId: selectedProject.value.report_id }
-    })
-    closeModal()
-  }
-}
-
-// Load history projects
-const loadHistory = async () => {
-  try {
-    loading.value = true
-    const response = await getSimulationHistory(20)
-    if (response.success) {
-      projects.value = response.data || []
-    }
-  } catch (error) {
-    console.error('Failed to load history projects:', error)
-    projects.value = []
+    items.value = (await getHistory()).data || []
+    error.value = ''
+  } catch (e) {
+    error.value = e.message || 'request failed'
   } finally {
     loading.value = false
   }
 }
 
-// Initialize IntersectionObserver
-const initObserver = () => {
-  if (observer) {
-    observer.disconnect()
+const keyOf = it => `${it.kind}:${it.research_id || it.simulation_id || it.project_id}`
+
+function titleOf (it) {
+  if (it.kind === 'research') return it.title || 'Researching a decision'
+  return it.title || firstSentence(it.simulation_requirement) || 'Untitled decision'
+}
+function descOf (it) {
+  if (it.kind === 'research') return it.prompt || ''
+  return it.simulation_requirement || ''
+}
+const firstSentence = text => String(text || '').split(/(?<=[.?!])\s/)[0].slice(0, 90)
+
+function stage (it) {
+  if (it.kind === 'research') {
+    if (it.status === 'running') return { label: 'Researching', icon: PhCircleNotch, tone: 'live' }
+    if (it.status === 'completed') return { label: 'Brief ready', icon: PhFileText, tone: 'ready' }
+    return { label: it.status === 'interrupted' ? 'Research interrupted' : 'Research failed', icon: PhWarningCircle, tone: 'bad' }
   }
-  
-  observer = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry) => {
-        const shouldExpand = entry.isIntersecting
-        
-        // Record the latest target state (even while animating)
-        pendingState = shouldExpand
-        
-        // Clear the previous debounce timer (new scroll intent overrides the old one)
-        if (expandDebounceTimer) {
-          clearTimeout(expandDebounceTimer)
-          expandDebounceTimer = null
-        }
-        
-        // While animating, just record the state; it is handled after the animation ends
-        if (isAnimating) return
-        
-        // Nothing to do if the target state matches the current state
-        if (shouldExpand === isExpanded.value) {
-          pendingState = null
-          return
-        }
-        
-        // Debounce the state switch to prevent rapid flicker
-        // Shorter delay to expand (50ms), longer to collapse (200ms) for stability
-        const delay = shouldExpand ? 50 : 200
-        
-        expandDebounceTimer = setTimeout(() => {
-          // Bail out if animating
-          if (isAnimating) return
-          
-          // Check the pending state still applies (later scrolling may have overridden it)
-          if (pendingState === null || pendingState === isExpanded.value) return
-          
-          // Set animation lock
-          isAnimating = true
-          isExpanded.value = pendingState
-          pendingState = null
-          
-          // Release the lock after the animation and check for pending state changes
-          setTimeout(() => {
-            isAnimating = false
-            
-            // After the animation, check for a new pending state
-            if (pendingState !== null && pendingState !== isExpanded.value) {
-              // Wait briefly before applying to avoid switching too fast
-              expandDebounceTimer = setTimeout(() => {
-                if (pendingState !== null && pendingState !== isExpanded.value) {
-                  isAnimating = true
-                  isExpanded.value = pendingState
-                  pendingState = null
-                  setTimeout(() => {
-                    isAnimating = false
-                  }, 750)
-                }
-              }, 100)
-            }
-          }, 750)
-        }, delay)
-      })
-    },
-    {
-      // Multiple thresholds for smoother detection
-      threshold: [0.4, 0.6, 0.8],
-      // Shrink the viewport bottom via rootMargin so more scrolling is needed to expand
-      rootMargin: '0px 0px -150px 0px'
-    }
-  )
-  
-  // Start observing
-  if (historyContainer.value) {
-    observer.observe(historyContainer.value)
+  if (it.kind === 'project') {
+    if (it.status === 'failed') return { label: 'Graph failed', icon: PhWarningCircle, tone: 'bad' }
+    if (it.status === 'graph_completed') return { label: 'Graph ready', icon: PhGraph, tone: 'ready' }
+    return { label: 'Building graph', icon: PhCircleNotch, tone: 'live' }
   }
+  const status = it.runner_status
+  const round = it.total_rounds ? ` · ${it.current_round || 0}/${it.total_rounds}` : ''
+  if (it.report_id) return { label: 'Report ready', icon: PhChartBar, tone: 'done' }
+  if (status === 'running' || status === 'starting') return { label: `Running${round}`, icon: PhCircleNotch, tone: 'live' }
+  if (status === 'completed') return { label: `Run complete${round}`, icon: PhCheckCircle, tone: 'done' }
+  if (status === 'stopped' || status === 'failed') return { label: `Stopped${round}`, icon: PhStop, tone: 'muted' }
+  if (it.status === 'ready' || it.config_generated) return { label: 'Ready to run', icon: PhPlayCircle, tone: 'ready' }
+  return { label: 'Setting up agents', icon: PhUsers, tone: 'live' }
+}
+function progressOf (it) {
+  if (it.kind === 'research' && it.status === 'running') return Math.min(1, (it.progress || 0) / 100)
+  if (it.kind === 'simulation' && it.total_rounds && it.current_round) return Math.min(1, it.current_round / it.total_rounds)
+  return null
+}
+const kindLabel = it => ({ research: 'Brief', project: 'Project', simulation: 'Simulation' }[it.kind])
+
+function actions (it) {
+  if (it.kind === 'research') {
+    return [{ id: 'brief', label: it.status === 'completed' ? 'Open brief' : 'Open', icon: PhFileText }]
+  }
+  if (it.kind === 'project') return [{ id: 'graph', label: 'Open project', icon: PhGraph }]
+  const ran = it.runner_status && it.runner_status !== 'idle'
+  return [
+    { id: ran ? 'run' : 'setup', label: 'Agents', icon: PhUsers },
+    { id: 'report', label: 'Report', icon: PhChartBar, disabled: !it.report_id },
+    { id: 'chain', label: 'Chain', icon: PhLinkSimple, disabled: !ran }
+  ]
+}
+function primary (it) {
+  if (it.kind === 'research') return 'brief'
+  if (it.kind === 'project') return 'graph'
+  if (it.report_id) return 'report'
+  return it.runner_status && it.runner_status !== 'idle' ? 'run' : 'setup'
+}
+function open (it, action) {
+  const sim = it.simulation_id
+  const to = {
+    brief: { path: '/', query: { brief: it.research_id } },
+    graph: { name: 'Process', params: { projectId: it.project_id } },
+    setup: { name: 'Simulation', params: { simulationId: sim } },
+    run: { name: 'SimulationRun', params: { simulationId: sim } },
+    report: { name: 'Report', params: { reportId: it.report_id } },
+    chain: { name: 'Chain', params: { simulationId: sim } }
+  }[action]
+  if (to) router.push(to)
 }
 
-// Reload data when navigating back to the home page
-watch(() => route.path, (newPath) => {
-  if (newPath === '/') {
-    loadHistory()
-  }
-})
+function when (iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const mins = Math.round((Date.now() - d.getTime()) / 60000)
+  if (mins < 1) return 'just now'
+  if (mins < 60) return `${mins} min ago`
+  if (mins < 24 * 60) return `${Math.round(mins / 60)} h ago`
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + ', ' +
+    d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+}
 
-onMounted(async () => {
-  // Make sure the DOM is rendered before loading data
-  await nextTick()
-  await loadHistory()
-  
-  // Initialize the observer after the DOM renders
-  setTimeout(() => {
-    initObserver()
-  }, 100)
+onMounted(() => {
+  load()
+  timer = setInterval(() => { if (!document.hidden) load() }, 8000)
 })
-
-// With keep-alive, reload data when the component is activated
-onActivated(() => {
-  loadHistory()
-})
-
-onUnmounted(() => {
-  // Clean up the IntersectionObserver
-  if (observer) {
-    observer.disconnect()
-    observer = null
-  }
-  // Clear the debounce timer
-  if (expandDebounceTimer) {
-    clearTimeout(expandDebounceTimer)
-    expandDebounceTimer = null
-  }
-})
+onBeforeUnmount(() => clearInterval(timer))
 </script>
 
 <style scoped>
-/* Container */
-.history-database {
-  position: relative;
-  width: 100%;
-  min-height: 280px;
-  margin-top: 40px;
-  padding: 35px 0 40px;
-  overflow: visible;
-}
-
-/* Simplified display when there are no projects */
-.history-database.no-projects {
-  min-height: auto;
-  padding: 40px 0 20px;
-}
-
-/* Tech grid background */
-.tech-grid-bg {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-/* Fixed-spacing square grid via a CSS background pattern */
-.grid-pattern {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background-image: 
-    linear-gradient(to right, rgba(0, 0, 0, 0.05) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.05) 1px, transparent 1px);
-  background-size: 50px 50px;
-  /* Anchor at top-left so height changes only extend the bottom without shifting the grid */
-  background-position: top left;
-}
-
-.gradient-overlay {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: 
-    linear-gradient(to right, rgba(255, 255, 255, 0.9) 0%, transparent 15%, transparent 85%, rgba(255, 255, 255, 0.9) 100%),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.8) 0%, transparent 20%, transparent 80%, rgba(255, 255, 255, 0.8) 100%);
-  pointer-events: none;
-}
-
-/* Header */
-.section-header {
-  position: relative;
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 24px;
-  margin-bottom: 24px;
-  font-family: 'JetBrains Mono', 'SF Mono', monospace;
-  padding: 0 40px;
-}
-
-.section-line {
-  flex: 1;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, #E5E7EB, transparent);
-  max-width: 300px;
-}
-
-.section-title {
-  font-size: 0.8rem;
-  font-weight: 500;
-  color: #9CA3AF;
-  letter-spacing: 3px;
-  text-transform: uppercase;
-}
-
-/* Card container */
-.cards-container {
-  position: relative;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding: 0 40px;
-  transition: min-height 700ms cubic-bezier(0.23, 1, 0.32, 1);
-  /* min-height is computed in JS from the card count */
-}
-
-/* Project card */
-.project-card {
-  position: absolute;
-  width: 280px;
-  background: #FFFFFF;
-  border: 1px solid #E5E7EB;
-  border-radius: 0;
-  padding: 14px;
-  cursor: pointer;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  transition: box-shadow 0.3s ease, border-color 0.3s ease, transform 700ms cubic-bezier(0.23, 1, 0.32, 1), opacity 700ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.project-card:hover {
-  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
-  border-color: rgba(0, 0, 0, 0.4);
-  z-index: 1000 !important;
-}
-
-.project-card.hovering {
-  z-index: 1000 !important;
-}
-
-/* Card header */
-.card-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #F3F4F6;
-  font-family: 'JetBrains Mono', 'SF Mono', monospace;
-  font-size: 0.7rem;
-}
-
-.card-id {
-  color: #6B7280;
-  letter-spacing: 0.5px;
-  font-weight: 500;
-}
-
-/* Feature status icons */
-.card-status-icons {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.status-icon {
-  font-size: 0.75rem;
-  transition: all 0.2s ease;
-  cursor: default;
-}
-
-.status-icon.available {
-  opacity: 1;
-}
-
-/* Per-feature colors */
-.status-icon:nth-child(1).available { color: #3B82F6; } /* Graph build - blue */
-.status-icon:nth-child(2).available { color: #F59E0B; } /* Env setup - orange */
-.status-icon:nth-child(3).available { color: #10B981; } /* Analysis report - green */
-
-.status-icon.unavailable {
-  color: #D1D5DB;
-  opacity: 0.5;
-}
-
-/* Round progress display */
-.card-progress {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  letter-spacing: 0.5px;
-  font-weight: 600;
-  font-size: 0.65rem;
-}
-
-.status-dot {
-  font-size: 0.5rem;
-}
-
-/* Progress status colors */
-.card-progress.completed { color: #10B981; }    /* Completed - green */
-.card-progress.in-progress { color: #F59E0B; }  /* In progress - orange */
-.card-progress.not-started { color: #9CA3AF; }  /* Not started - gray */
-.card-status.pending { color: #9CA3AF; }
-
-/* File list area */
-.card-files-wrapper {
-  position: relative;
-  width: 100%;
-  min-height: 48px;
-  max-height: 110px;
-  margin-bottom: 12px;
-  padding: 8px 10px;
-  background: linear-gradient(135deg, #f8f9fa 0%, #f1f3f4 100%);
-  border-radius: 4px;
-  border: 1px solid #e8eaed;
-  overflow: hidden;
-}
-
-.files-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-/* More files hint */
-.files-more {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3px 6px;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.6rem;
-  color: #6B7280;
-  background: rgba(255, 255, 255, 0.5);
-  border-radius: 3px;
-  letter-spacing: 0.3px;
-}
-
-.file-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 6px;
-  background: rgba(255, 255, 255, 0.7);
-  border-radius: 3px;
-  transition: all 0.2s ease;
-}
-
-.file-item:hover {
-  background: rgba(255, 255, 255, 1);
-  transform: translateX(2px);
-  border-color: #e5e7eb;
-}
-
-/* Minimal file tag style */
-.file-tag {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 2px;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.55rem;
-  font-weight: 600;
-  line-height: 1;
-  text-transform: uppercase;
-  letter-spacing: 0.2px;
-  flex-shrink: 0;
-  min-width: 28px;
-}
-
-/* Low-saturation palette - Morandi tones */
-.file-tag.pdf { background: #f2e6e6; color: #a65a5a; }
-.file-tag.doc { background: #e6eff5; color: #5a7ea6; }
-.file-tag.xls { background: #e6f2e8; color: #5aa668; }
-.file-tag.ppt { background: #f5efe6; color: #a6815a; }
-.file-tag.txt { background: #f0f0f0; color: #757575; }
-.file-tag.code { background: #eae6f2; color: #815aa6; }
-.file-tag.img { background: #e6f2f2; color: #5aa6a6; }
-.file-tag.zip { background: #f2f0e6; color: #a69b5a; }
-.file-tag.other { background: #f3f4f6; color: #6b7280; }
-
-.file-name {
-  font-family: 'Inter', sans-serif;
-  font-size: 0.7rem;
-  color: #4b5563;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  letter-spacing: 0.1px;
-}
-
-/* Placeholder when there are no files */
-.files-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 48px;
-  color: #9CA3AF;
-}
-
-.empty-file-icon {
-  font-size: 1rem;
-  opacity: 0.5;
-}
-
-.empty-file-text {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.7rem;
-  letter-spacing: 0.5px;
-}
-
-/* File area hover effect */
-.project-card:hover .card-files-wrapper {
-  border-color: #d1d5db;
-  background: linear-gradient(135deg, #ffffff 0%, #f8f9fa 100%);
-}
-
-/* Corner decoration */
-.corner-mark.top-left-only {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  width: 8px;
-  height: 8px;
-  border-top: 1.5px solid rgba(0, 0, 0, 0.4);
-  border-left: 1.5px solid rgba(0, 0, 0, 0.4);
-  pointer-events: none;
-  z-index: 10;
-}
-
-/* Card title */
-.card-title {
-  font-family: 'Inter', -apple-system, sans-serif;
-  font-size: 0.9rem;
-  font-weight: 700;
-  color: #111827;
-  margin: 0 0 6px 0;
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: color 0.3s ease;
-}
-
-.project-card:hover .card-title {
-  color: #2563EB;
-}
-
-/* Card description */
-.card-desc {
-  font-family: 'Inter', sans-serif;
-  font-size: 0.75rem;
-  color: #6B7280;
-  margin: 0 0 16px 0;
-  line-height: 1.5;
-  height: 34px;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-
-/* Card footer */
-.card-footer {
-  position: relative;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding-top: 12px;
-  border-top: 1px solid #F3F4F6;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.65rem;
-  color: #9CA3AF;
-  font-weight: 500;
-}
-
-/* Date + time */
-.card-datetime {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* Footer round progress */
-.card-footer .card-progress {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  letter-spacing: 0.5px;
-  font-weight: 600;
-  font-size: 0.65rem;
-}
-
-.card-footer .status-dot {
-  font-size: 0.5rem;
-}
-
-/* Progress status colors - footer */
-.card-footer .card-progress.completed { color: #10B981; }
-.card-footer .card-progress.in-progress { color: #F59E0B; }
-.card-footer .card-progress.not-started { color: #9CA3AF; }
-
-/* Bottom accent line */
-.card-bottom-line {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  height: 2px;
-  width: 0;
-  background-color: #000;
-  transition: width 0.5s cubic-bezier(0.23, 1, 0.32, 1);
-  z-index: 20;
-}
-
-.project-card:hover .card-bottom-line {
-  width: 100%;
-}
-
-/* Empty state */
-.empty-state, .loading-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 14px;
-  padding: 48px;
-  color: #9CA3AF;
-}
-
-.empty-icon {
-  font-size: 2rem;
-  opacity: 0.5;
-}
-
-.loading-spinner {
-  width: 24px;
-  height: 24px;
-  border: 2px solid #E5E7EB;
-  border-top-color: #6B7280;
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-/* Responsive */
-@media (max-width: 1200px) {
-  .project-card {
-    width: 240px;
-  }
-}
-
-@media (max-width: 768px) {
-  .cards-container {
-    padding: 0 20px;
-  }
-  .project-card {
-    width: 200px;
-  }
-}
-
-/* ===== History replay detail modal ===== */
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.4);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 9999;
-  backdrop-filter: blur(4px);
-}
-
-.modal-content {
-  background: #FFFFFF;
-  width: 700px;
-  max-width: 90vw;
-  max-height: 85vh;
-  overflow-y: auto;
-  border: 1px solid #E5E7EB;
-  border-radius: 8px;
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
-}
-
-/* Transitions */
-.modal-enter-active,
-.modal-leave-active {
-  transition: opacity 0.3s ease;
-}
-
-.modal-enter-from,
-.modal-leave-to {
-  opacity: 0;
-}
-
-.modal-enter-active .modal-content {
-  transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-.modal-leave-active .modal-content {
-  transition: all 0.2s ease-in;
-}
-
-.modal-enter-from .modal-content {
-  transform: scale(0.95) translateY(10px);
-  opacity: 0;
-}
-
-.modal-leave-to .modal-content {
-  transform: scale(0.95) translateY(10px);
-  opacity: 0;
-}
-
-/* Modal header */
-.modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 20px 32px;
-  border-bottom: 1px solid #F3F4F6;
-  background: #FFFFFF;
-}
-
-.modal-title-section {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.modal-id {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 1rem;
-  font-weight: 600;
-  color: #111827;
-  letter-spacing: 0.5px;
-}
-
-.modal-progress {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.75rem;
-  font-weight: 600;
-  padding: 4px 8px;
-  border-radius: 4px;
-  background: #F9FAFB;
-}
-
-.modal-progress.completed { color: #10B981; background: rgba(16, 185, 129, 0.1); }
-.modal-progress.in-progress { color: #F59E0B; background: rgba(245, 158, 11, 0.1); }
-.modal-progress.not-started { color: #9CA3AF; background: #F3F4F6; }
-
-.modal-create-time {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.75rem;
-  color: #9CA3AF;
-  letter-spacing: 0.3px;
-}
-
-.modal-close {
-  width: 32px;
-  height: 32px;
-  border: none;
-  background: transparent;
-  font-size: 1.5rem;
-  color: #9CA3AF;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s ease;
-  border-radius: 6px;
-}
-
-.modal-close:hover {
-  background: #F3F4F6;
-  color: #111827;
-}
-
-/* Modal body */
-.modal-body {
-  padding: 24px 32px;
-}
-
-.modal-section {
-  margin-bottom: 24px;
-}
-
-.modal-section:last-child {
-  margin-bottom: 0;
-}
-
-.modal-label {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.75rem;
-  color: #6B7280;
-  text-transform: uppercase;
-  letter-spacing: 1px;
-  margin-bottom: 10px;
-  font-weight: 500;
-}
-
-.modal-requirement {
-  font-size: 0.95rem;
-  color: #374151;
-  line-height: 1.6;
-  padding: 16px;
-  background: #F9FAFB;
-  border: 1px solid #F3F4F6;
-  border-radius: 8px;
-}
-
-.modal-files {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  max-height: 200px;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-
-/* Custom scrollbar */
-.modal-files::-webkit-scrollbar {
-  width: 4px;
-}
-
-.modal-files::-webkit-scrollbar-track {
-  background: #F3F4F6;
-  border-radius: 2px;
-}
-
-.modal-files::-webkit-scrollbar-thumb {
-  background: #D1D5DB;
-  border-radius: 2px;
-}
-
-.modal-files::-webkit-scrollbar-thumb:hover {
-  background: #9CA3AF;
-}
-
-.modal-file-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  background: #FFFFFF;
-  border: 1px solid #E5E7EB;
-  border-radius: 6px;
-  transition: all 0.2s ease;
-}
-
-.modal-file-item:hover {
-  border-color: #D1D5DB;
-  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-}
-
-.modal-file-name {
-  font-size: 0.85rem;
-  color: #4B5563;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.modal-empty {
-  font-size: 0.85rem;
-  color: #9CA3AF;
-  padding: 16px;
-  background: #F9FAFB;
-  border: 1px dashed #E5E7EB;
-  border-radius: 6px;
-  text-align: center;
-}
-
-/* Simulation replay divider */
-.modal-divider {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 10px 32px 0;
-  background: #FFFFFF;
-}
-
-.divider-line {
-  flex: 1;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, #E5E7EB, transparent);
-}
-
-.divider-text {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.7rem;
-  color: #9CA3AF;
-  letter-spacing: 2px;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-/* Navigation buttons */
-.modal-actions {
-  display: flex;
-  gap: 16px;
-  padding: 20px 32px;
-  background: #FFFFFF;
-}
-
-.modal-btn {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 16px;
-  border: 1px solid #E5E7EB;
-  border-radius: 8px;
-  background: #FFFFFF;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  position: relative;
-  overflow: hidden;
-}
-
-.modal-btn:hover:not(:disabled) {
-  border-color: #000000;
-  transform: translateY(-2px);
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-}
-
-.modal-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-  background: #F9FAFB;
-}
-
-.btn-step {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.6rem;
-  font-weight: 500;
-  color: #9CA3AF;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-}
-
-.btn-icon {
-  font-size: 1.4rem;
-  line-height: 1;
-  transition: color 0.2s ease;
-}
-
-.btn-text {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  color: #4B5563;
-}
-
-.modal-btn.btn-project .btn-icon { color: #3B82F6; }
-.modal-btn.btn-simulation .btn-icon { color: #F59E0B; }
-.modal-btn.btn-report .btn-icon { color: #10B981; }
-.modal-btn.btn-run .btn-icon { color: #FF5722; }
-.modal-btn.btn-chain .btn-icon { color: #000; }
-@media (max-width: 720px) { .modal-actions { flex-wrap: wrap; padding: 16px; } .modal-btn { flex: 1 1 40%; } }
-
-.modal-btn:hover:not(:disabled) .btn-text {
-  color: #111827;
-}
-
-/* Replay unavailable hint */
-.modal-playback-hint {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 32px 20px;
-  background: #FFFFFF;
-}
-
-.hint-text {
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 0.7rem;
-  color: #9CA3AF;
-  letter-spacing: 0.3px;
-  text-align: center;
-  line-height: 1.5;
-}
+.history {
+  --ink: #161616; --ink-2: #3D3D3D; --muted: #6B6B6B; --faint: #A3A3A3;
+  --line: #E8E8E8; --line-2: #D7D7D7; --wash: #F2F2F2; --surface: #FFFFFF; --bg: #FAFAFA;
+  --accent: #D4531F; --accent-ink: #A9400F; --accent-soft: #FBEEE7; --danger: #B42318;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  max-width: 1320px; margin: 0 auto; padding: 32px 40px 24px;
+  font-family: 'Space Grotesk', system-ui, sans-serif; color: var(--ink);
+}
+.head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 18px; }
+.title { font: 500 24px/1.2 'Space Grotesk', sans-serif; letter-spacing: -0.02em; }
+.count { font: 500 12px 'JetBrains Mono', monospace; color: var(--muted); }
+.spacer { flex: 1; }
+.link-btn { border: 0; background: none; cursor: pointer; font: 500 13.5px 'Space Grotesk', sans-serif; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-2); }
+.link-btn:hover { text-decoration-color: var(--ink); }
+
+.grid { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.card {
+  display: flex; flex-direction: column; border-radius: 14px; background: var(--surface); border: 1px solid var(--line);
+  overflow: hidden; transition: border-color 0.2s, transform 0.35s var(--ease), box-shadow 0.35s var(--ease);
+  animation: rise 0.6s var(--ease) both; animation-delay: calc(var(--i, 0) * 40ms);
+}
+.card:hover { border-color: var(--line-2); transform: translateY(-2px); box-shadow: 0 14px 30px -22px rgba(22, 22, 22, 0.35); }
+.card-main {
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-start; text-align: left;
+  padding: 16px 16px 12px; border: 0; background: none; cursor: pointer; font: inherit; color: inherit; flex: 1;
+}
+.pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 7px;
+  font: 500 11.5px 'JetBrains Mono', monospace; background: var(--wash); color: var(--ink-2);
+}
+.pill.live { background: var(--accent-soft); color: var(--accent-ink); }
+.pill.ready { background: var(--ink); color: #FAFAFA; }
+.pill.done { background: var(--wash); color: var(--ink); }
+.pill.bad { background: #FDF3F2; color: var(--danger); }
+.card-title { font: 600 15.5px/1.3 'Space Grotesk', sans-serif; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card-desc { font-size: 13.5px; line-height: 1.5; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bar { width: 100%; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; margin-top: 2px; }
+.bar-fill { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform 0.6s var(--ease); }
+.card-foot { display: flex; justify-content: space-between; width: 100%; margin-top: auto; padding-top: 6px; font: 12px 'JetBrains Mono', monospace; color: var(--faint); }
+.actions { display: flex; border-top: 1px solid var(--line); }
+.action {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 6px;
+  border: 0; background: none; cursor: pointer; font: 500 12.5px 'Space Grotesk', sans-serif; color: var(--ink-2);
+  transition: background 0.2s, color 0.2s;
+}
+.action + .action { border-left: 1px solid var(--line); }
+.action:hover:not(:disabled) { background: var(--wash); color: var(--ink); }
+.action:disabled { color: var(--faint); cursor: not-allowed; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.spin { animation: spin 1.1s linear infinite; }
+
+.empty, .empty-state { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 14px; }
+.empty-state { padding: 28px; border: 1px dashed var(--line-2); border-radius: 14px; justify-content: center; }
+.skeleton-card { padding: 16px; gap: 10px; }
+.skeleton { display: block; border-radius: 6px; background: linear-gradient(90deg, #EDEDED 0%, #F6F6F6 50%, #EDEDED 100%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+
+@keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .card, .spin, .skeleton { animation: none; } }
+@media (max-width: 640px) { .history { padding: 24px 16px; } .action span { display: none; } }
 </style>

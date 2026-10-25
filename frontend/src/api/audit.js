@@ -23,7 +23,7 @@ export const verifyRecord = (simulationId, runId, record) =>
 
 // Quiet poll for headers and strips: null until the simulation has an audit trail,
 // without the shared client's console errors on every 404.
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5001'
+const API_BASE = import.meta.env.VITE_API_BASE_URL || ''  // same origin: Vite proxies /api to the backend
 async function peek (path) {
   try {
     const response = await fetch(`${API_BASE}${path}`)

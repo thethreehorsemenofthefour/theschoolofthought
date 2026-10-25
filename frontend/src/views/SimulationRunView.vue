@@ -3,7 +3,7 @@
     <!-- Header -->
     <header class="app-header">
       <div class="header-left">
-        <div class="brand" @click="router.push('/')">MIROFISH</div>
+        <div class="brand" @click="router.push('/')"><BrandMark /></div>
       </div>
       
       <div class="header-center">
@@ -21,17 +21,9 @@
       </div>
 
       <div class="header-right">
-        <LanguageSwitcher />
-        <div class="step-divider"></div>
         <div class="workflow-step">
           <span class="step-num">Step 3/5</span>
-          <span class="step-name">{{ $tm('main.stepNames')[2] }}</span>
         </div>
-        <div class="step-divider"></div>
-        <span class="status-indicator" :class="statusClass">
-          <span class="dot"></span>
-          {{ statusText }}
-        </span>
       </div>
     </header>
 
@@ -39,7 +31,7 @@
     <RunBar v-if="currentSimulationId" :simulation-id="currentSimulationId" />
 
     <!-- Main Content Area -->
-    <main class="content-area">
+    <main class="content-area" :class="{ dragging }">
       <!-- Left Panel: Graph -->
       <div class="panel-wrapper left" :style="leftPanelStyle">
         <GraphPanel
@@ -54,6 +46,22 @@
       </div>
 
       <!-- Right Panel: Step 3 Run Simulation -->
+      <div
+        v-if="viewMode === 'split'"
+        class="split-handle"
+        :style="handleStyle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize panels"
+        :aria-valuenow="Math.round(splitRatio * 100)"
+        tabindex="0"
+        title="Drag to resize; double-click to reset"
+        @pointerdown.prevent="startDrag"
+        @dblclick="resetSplit"
+        @keydown.left.prevent="nudge(-0.04)"
+        @keydown.right.prevent="nudge(0.04)"
+      ><span class="grip"></span></div>
+
       <div class="panel-wrapper right" :style="rightPanelStyle">
         <Step3Simulation
           :simulationId="currentSimulationId"
@@ -73,13 +81,14 @@
 </template>
 
 <script setup>
+import { useSplitPane } from '../composables/splitPane'
+import BrandMark from '../components/BrandMark.vue'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import GraphPanel from '../components/GraphPanel.vue'
 import Step3Simulation from '../components/Step3Simulation.vue'
 import { getProject, getGraphData } from '../api/graph'
 import { getSimulation, getSimulationConfig, stopSimulation, closeSimulationEnv, getEnvStatus } from '../api/simulation'
-import LanguageSwitcher from '../components/LanguageSwitcher.vue'
 import RunBar from '../components/chain/RunBar.vue'
 import { useI18n } from 'vue-i18n'
 
@@ -107,17 +116,7 @@ const systemLogs = ref([])
 const currentStatus = ref('processing') // processing | completed | error
 
 // --- Computed Layout Styles ---
-const leftPanelStyle = computed(() => {
-  if (viewMode.value === 'graph') return { width: '100%', opacity: 1, transform: 'translateX(0)' }
-  if (viewMode.value === 'workbench') return { width: '0%', opacity: 0, transform: 'translateX(-20px)' }
-  return { width: '50%', opacity: 1, transform: 'translateX(0)' }
-})
-
-const rightPanelStyle = computed(() => {
-  if (viewMode.value === 'workbench') return { width: '100%', opacity: 1, transform: 'translateX(0)' }
-  if (viewMode.value === 'graph') return { width: '0%', opacity: 0, transform: 'translateX(20px)' }
-  return { width: '50%', opacity: 1, transform: 'translateX(0)' }
-})
+const { leftPanelStyle, rightPanelStyle, handleStyle, startDrag, nudge, resetSplit, dragging, splitRatio } = useSplitPane(viewMode)
 
 // --- Status Computed ---
 const statusClass = computed(() => {

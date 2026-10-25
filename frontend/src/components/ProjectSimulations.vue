@@ -8,15 +8,15 @@
         <span v-if="runCounts[s.simulation_id] > 1" class="runs" title="Earlier runs are kept; pick one from the run bar on the run page">{{ runCounts[s.simulation_id] }} runs kept</span>
         <button v-if="chains[s.simulation_id]?.blocks?.length" type="button" class="chain mono" title="Open the latest block"
                 @click="openLatest(s.simulation_id)">
-          ⛓ {{ chains[s.simulation_id].blocks.length }} blocks · {{ chains[s.simulation_id].run.finalized_records }}/{{ chains[s.simulation_id].run.records }} on Solana
+          <PhLinkSimple :size="12" weight="bold" /> {{ chains[s.simulation_id].blocks.length }} blocks · {{ chains[s.simulation_id].run.finalized_records }}/{{ chains[s.simulation_id].run.records }} on Solana
         </button>
-        <span v-else class="chain none mono">⛓ no audit yet</span>
+        <span v-else class="chain none mono"><PhLinkSimple :size="12" weight="bold" /> no audit yet</span>
         <span class="links">
           <router-link :to="{ name: 'Simulation', params: { simulationId: s.simulation_id } }">Setup</router-link>
           <router-link v-if="hasRun(s)" :to="{ name: 'SimulationRun', params: { simulationId: s.simulation_id } }">Run</router-link>
           <router-link v-if="s.report_id" :to="{ name: 'Report', params: { reportId: s.report_id } }">Report</router-link>
           <router-link v-if="s.report_id" :to="{ name: 'Interaction', params: { reportId: s.report_id } }">Chat</router-link>
-          <button v-if="chains[s.simulation_id]" type="button" class="chain-btn" @click="openAudit(s.simulation_id, { type: 'chain' })">Full chain ⛓</button>
+          <button v-if="chains[s.simulation_id]" type="button" class="chain-btn" @click="openAudit(s.simulation_id, { type: 'chain' })">Full chain <PhLinkSimple :size="12" weight="bold" /></button>
         </span>
       </div>
     </div>
@@ -28,6 +28,7 @@ import { onMounted, reactive, ref, watch } from 'vue'
 import { getSimulationHistory } from '../api/simulation'
 import { peekChain, peekRuns } from '../api/audit'
 import { openAudit } from '../composables/auditTrail'
+import { PhLinkSimple } from '@phosphor-icons/vue'
 
 // Existing simulations of a project, with their run and Solana audit status, so a
 // project page leads back to its runs, reports and chains instead of only forward.
@@ -74,13 +75,13 @@ watch(() => props.projectId, load)
 .dot.done { background: #4CAF50; }
 .dot.live { background: #FF5722; }
 .dot.bad { background: #C62828; }
-.chain { font-size: 11px; border: 1px solid #000; background: #FFF; padding: 3px 8px; cursor: pointer; box-shadow: 2px 2px 0 #000; }
+.chain { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; border: 1px solid #000; background: #FFF; padding: 3px 8px; cursor: pointer; box-shadow: 2px 2px 0 #000; }
 .chain:hover { border-color: #FF5722; box-shadow: 2px 2px 0 #FF5722; }
 .chain.none { border: 1px dashed #BDBDBD; box-shadow: none; color: #999; cursor: default; }
 .links { display: inline-flex; gap: 10px; margin-left: auto; }
 .links a { color: #000; font-weight: 600; text-decoration: none; border-bottom: 1px solid #000; }
 .links a:hover { color: #FF5722; border-color: #FF5722; }
-.chain-btn { border: none; border-bottom: 1px solid #000; background: none; padding: 0; font: inherit; font-weight: 600; cursor: pointer; }
+.chain-btn { display: inline-flex; align-items: center; gap: 4px; border: none; border-bottom: 1px solid #000; background: none; padding: 0; font: inherit; font-weight: 600; cursor: pointer; }
 .chain-btn:hover { color: #FF5722; border-color: #FF5722; }
 @media (max-width: 720px) { .project-sims { padding: 10px 16px; flex-direction: column; gap: 6px; } .links { margin-left: 0; } }
 </style>
