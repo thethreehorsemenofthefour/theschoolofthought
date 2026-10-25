@@ -55,8 +55,25 @@ mytest/
 backend/logs/
 *.log
 
-# Uploaded files
-backend/uploads/
+# Uploaded files: everything is local except the demo run (the SOL-USDC market maker)
+backend/uploads/*
+!backend/uploads/projects/
+backend/uploads/projects/*
+!backend/uploads/projects/proj_6fd5315b2aba/
+!backend/uploads/simulations/
+backend/uploads/simulations/*
+!backend/uploads/simulations/sim_11c6ab8e5698/
+backend/uploads/simulations/sim_11c6ab8e5698/ipc_commands/
+backend/uploads/simulations/sim_11c6ab8e5698/ipc_responses/
+backend/uploads/simulations/sim_11c6ab8e5698/log/
+backend/uploads/simulations/sim_11c6ab8e5698/*.lock
+backend/uploads/simulations/sim_11c6ab8e5698/audit/*.lock
+backend/uploads/simulations/sim_11c6ab8e5698/*.zeroed-by-crash
+!backend/uploads/reports/
+backend/uploads/reports/*
+!backend/uploads/reports/report_3fbcba36bfa5/
+!backend/uploads/reports/report_40bfeaf0014f/
+!backend/uploads/reports/report_479d15dd9204/
 
 # Docker data
 data/

@@ -1,0 +1,43 @@
+
+
+=== prop-amm-market-entry.md ===
+# Market brief: launching an on-chain market maker for SOL-USDC on Solana
+
+## The decision
+
+A trading desk ("the Desk") is deciding whether to launch its own on-chain market-making operation, a proprietary AMM ("prop AMM"), for the SOL-USDC pair on Solana, to keep quoting SOL on Coinbase only, or to wait a quarter.
+
+## Background
+
+- Prop AMMs are on-chain market makers run by professional trading firms. Instead of a public liquidity pool, the operator updates its own quotes, often every slot.
+- By late October 2025, prop AMMs handled more than half of Solana's DEX volume (Blockworks / Galaxy Research).
+- HumidiFi was the largest prop AMM through 2025. In January 2026 a newer entrant, BisonFi, overtook it in daily prop-AMM volume, showing that new entrants can win flow quickly (Step Data, January 2026).
+- Most prop-AMM volume is in SOL-USD pairs.
+- Jupiter, Solana's main DEX aggregator, routes each trade to whichever venues quote the best price, so market share moves with quote quality.
+- Coinbase's SOL-USD order book is the main off-chain reference price. CEX-DEX arbitrageurs trade away any gap between Coinbase and on-chain quotes.
+
+## Who is involved
+
+- The Desk: a portfolio manager who wants the opportunity, a quant researcher who has backtested quote competitiveness, and a risk officer worried about holding inventory on-chain and being picked off by arbitrageurs.
+- Incumbent prop AMM operators: two established on-chain market makers that will defend their SOL-USDC flow, possibly by cutting fees or tightening quotes.
+- CEX-DEX arbitrageurs: profit from stale quotes on any venue.
+- Retail and whale traders: care about price and slippage, route through Jupiter.
+- Validators and MEV searchers: influence transaction ordering and priority fees.
+- A UK compliance officer: watches for rule changes affecting on-chain market making.
+- A Jupiter routing analyst: explains how routing shifts between venues.
+- Crypto-Twitter commentators: shape the narrative around a big desk going on-chain.
+
+## Key assumptions to test
+
+- A1: On-chain SOL-USDC volume stays near today's level.
+- A2: Incumbent prop AMMs don't cut fees in response.
+- A3: Jupiter keeps routing to whichever venue quotes best.
+- A4: The Desk's quote updates land fast enough to avoid being picked off.
+- A5: Coinbase stays the reference price.
+- A6: No UK or EU rule change for on-chain market making during the window.
+- A7: SOL volatility stays near current levels.
+- A8: The Desk can put enough inventory on-chain.
+
+## The announcement that starts the simulation
+
+On Monday the Desk announces it will begin quoting SOL-USDC through its own prop AMM on Solana, aiming to win 10% of aggregator flow within a quarter.

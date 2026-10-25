@@ -1,0 +1,29 @@
+{
+  "simulation_id": "sim_11c6ab8e5698",
+  "project_id": "proj_6fd5315b2aba",
+  "graph_id": "mirofish_156c870f4c8a4b02",
+  "enable_twitter": true,
+  "enable_reddit": true,
+  "status": "running",
+  "entities_count": 14,
+  "profiles_count": 14,
+  "entity_types": [
+    "Organization",
+    "CexdedarbitrageurEntity",
+    "PropAmmoperatorEntity",
+    "CryptoTwitterCommentatorEntity",
+    "Person",
+    "TradingDeskEntity",
+    "JupiterRoutingAnalystEntity",
+    "ComplianceOfficerEntity"
+  ],
+  "profiles_generated": true,
+  "config_generated": true,
+  "config_reasoning": "Time Config: For the SOL-USDC prop AMM on Solana market entry simulation, we assume a total duration of 168 hours to cover the decision-making process and its impact. The peak hours are adjusted based on the typical work schedule and trading habits of market participants in UTC+8 time zone. We also account for the off-peak hours and morning hours to reflect the reduced activity during these times. | Event Config: The outcome depends on several key assumptions: A1 - On-chain SOL-USDC volume stays near today's level, A2 - Incumbent prop AMMs don't cut fees in response, and A4 - The Desk's quote updates land fast enough to avoid being picked off. | Agent Config: 14 generated | Post Assignment: 4 posts assigned",
+  "current_round": 0,
+  "twitter_status": "not_started",
+  "reddit_status": "not_started",
+  "created_at": "2026-10-24T17:45:24.721524",
+  "updated_at": "2026-10-25T01:31:06.277966",
+  "error": null
+}

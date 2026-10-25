@@ -1,0 +1,385 @@
+{
+  "simulation_id": "sim_11c6ab8e5698",
+  "project_id": "proj_6fd5315b2aba",
+  "graph_id": "mirofish_156c870f4c8a4b02",
+  "simulation_requirement": "Simulate how the market reacts after a trading desk announces a SOL-USDC prop AMM on Solana. Predict whether the desk should launch it, keep quoting on Coinbase only, or wait a quarter, and which assumptions the outcome depends on.",
+  "time_config": {
+    "total_simulation_hours": 168,
+    "minutes_per_round": 60,
+    "agents_per_hour_min": 10,
+    "agents_per_hour_max": 11,
+    "peak_hours": [
+      19,
+      20,
+      21
+    ],
+    "peak_activity_multiplier": 1.5,
+    "off_peak_hours": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "off_peak_activity_multiplier": 0.05,
+    "morning_hours": [
+      6,
+      7,
+      8
+    ],
+    "morning_activity_multiplier": 0.4,
+    "work_hours": [
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18
+    ],
+    "work_activity_multiplier": 0.7,
+    "start_hour": 9
+  },
+  "agent_configs": [
+    {
+      "agent_id": 0,
+      "entity_uuid": "e2412e5b-93ce-457a-8636-332b9ac1a031",
+      "entity_name": "HumidiFi",
+      "entity_type": "PropAmmoperatorEntity",
+      "activity_level": 0.8,
+      "posts_per_hour": 2,
+      "comments_per_hour": 1,
+      "active_hours": [
+        "10:00-14:00",
+        "17:00-19:00"
+      ],
+      "response_delay_min": 15,
+      "response_delay_max": 60,
+      "sentiment_bias": -0.5,
+      "stance": "opposing",
+      "influence_weight": 1.8
+    },
+    {
+      "agent_id": 1,
+      "entity_uuid": "e0ee3d83-11af-4ff7-b00d-e65569a1a20b",
+      "entity_name": "CEX-DEX arbitrageurs",
+      "entity_type": "CexdedarbitrageurEntity",
+      "activity_level": 0.9,
+      "posts_per_hour": 3,
+      "comments_per_hour": 2,
+      "active_hours": [
+        "12:00-16:00",
+        "19:00-21:00"
+      ],
+      "response_delay_min": 5,
+      "response_delay_max": 30,
+      "sentiment_bias": 0.8,
+      "stance": "neutral",
+      "influence_weight": 2.0
+    },
+    {
+      "agent_id": 2,
+      "entity_uuid": "d440f738-5901-4de2-89bf-44fd9212e883",
+      "entity_name": "the Desk",
+      "entity_type": "TradingDeskEntity",
+      "activity_level": 0.7,
+      "posts_per_hour": 1,
+      "comments_per_hour": 0.5,
+      "active_hours": [
+        "09:00-13:00",
+        "16:00-18:00"
+      ],
+      "response_delay_min": 30,
+      "response_delay_max": 120,
+      "sentiment_bias": -0.2,
+      "stance": "supportive",
+      "influence_weight": 1.5
+    },
+    {
+      "agent_id": 3,
+      "entity_uuid": "a926a237-927f-4559-b69a-0fe4030a2f2b",
+      "entity_name": "jupiter routing analyst",
+      "entity_type": "JupiterRoutingAnalystEntity",
+      "activity_level": 0.6,
+      "posts_per_hour": 2,
+      "comments_per_hour": 1,
+      "active_hours": [
+        "10:00-14:00",
+        "17:00-19:00"
+      ],
+      "response_delay_min": 15,
+      "response_delay_max": 60,
+      "sentiment_bias": -0.5,
+      "stance": "neutral",
+      "influence_weight": 1.2
+    },
+    {
+      "agent_id": 4,
+      "entity_uuid": "a7aa5302-daf5-4fb3-8fc0-ff8a6e9fa985",
+      "entity_name": "BisonFi",
+      "entity_type": "PropAmmoperatorEntity",
+      "activity_level": 0.8,
+      "posts_per_hour": 2,
+      "comments_per_hour": 1,
+      "active_hours": [
+        "10:00-14:00",
+        "17:00-19:00"
+      ],
+      "response_delay_min": 15,
+      "response_delay_max": 60,
+      "sentiment_bias": -0.5,
+      "stance": "opposing",
+      "influence_weight": 1.8
+    },
+    {
+      "agent_id": 5,
+      "entity_uuid": "a0459e6b-7ef3-4bfe-83a4-ccea0f1b2b9e",
+      "entity_name": "Jupiter",
+      "entity_type": "JupiterRoutingAnalystEntity",
+      "activity_level": 0.9,
+      "posts_per_hour": 3,
+      "comments_per_hour": 2,
+      "active_hours": [
+        "12:00-16:00",
+        "19:00-21:00"
+      ],
+      "response_delay_min": 5,
+      "response_delay_max": 30,
+      "sentiment_bias": 0.8,
+      "stance": "neutral",
+      "influence_weight": 2.0
+    },
+    {
+      "agent_id": 6,
+      "entity_uuid": "6c277ccf-806b-43c1-85d6-a91aafbde93a",
+      "entity_name": "Incumbent prop AMM operators",
+      "entity_type": "PropAmmoperatorEntity",
+      "activity_level": 0.7,
+      "posts_per_hour": 1,
+      "comments_per_hour": 0.5,
+      "active_hours": [
+        "09:00-13:00",
+        "16:00-18:00"
+      ],
+      "response_delay_min": 30,
+      "response_delay_max": 120,
+      "sentiment_bias": -0.2,
+      "stance": "supportive",
+      "influence_weight": 1.5
+    },
+    {
+      "agent_id": 7,
+      "entity_uuid": "63076a50-94dc-4e4e-bfa1-5b5de8e4d325",
+      "entity_name": "Compliance Officer",
+      "entity_type": "ComplianceOfficerEntity",
+      "activity_level": 0.2,
+      "posts_per_hour": 0.1,
+      "comments_per_hour": 0.05,
+      "active_hours": [
+        "09:00-17:00"
+      ],
+      "response_delay_min": 60,
+      "response_delay_max": 240,
+      "sentiment_bias": -0.5,
+      "stance": "neutral",
+      "influence_weight": 2.8
+    },
+    {
+      "agent_id": 8,
+      "entity_uuid": "4d60380d-e99e-492c-8e3c-a67547045914",
+      "entity_name": "CryptoTwitter Commentator",
+      "entity_type": "CryptoTwitterCommentatorEntity",
+      "activity_level": 0.9,
+      "posts_per_hour": 3,
+      "comments_per_hour": 2,
+      "active_hours": [
+        "12:00-16:00",
+        "19:00-21:00"
+      ],
+      "response_delay_min": 5,
+      "response_delay_max": 30,
+      "sentiment_bias": -0.8,
+      "stance": "opposing",
+      "influence_weight": 1.2
+    },
+    {
+      "agent_id": 9,
+      "entity_uuid": "48b0c181-e8fc-47df-8031-1ec56659bccf",
+      "entity_name": "Coinbase",
+      "entity_type": "Organization",
+      "activity_level": 0.3,
+      "posts_per_hour": 0.1,
+      "comments_per_hour": 0.05,
+      "active_hours": [
+        "09:00-17:00"
+      ],
+      "response_delay_min": 60,
+      "response_delay_max": 240,
+      "sentiment_bias": -0.5,
+      "stance": "neutral",
+      "influence_weight": 2.8
+    },
+    {
+      "agent_id": 10,
+      "entity_uuid": "1f8d0b79-ef77-46fb-858e-e9203ba961b5",
+      "entity_name": "Blockworks (News outlet)",
+      "entity_type": "Organization",
+      "activity_level": 0.6,
+      "posts_per_hour": 2,
+      "comments_per_hour": 1,
+      "active_hours": [
+        "10:00-14:00",
+        "17:00-19:00"
+      ],
+      "response_delay_min": 15,
+      "response_delay_max": 60,
+      "sentiment_bias": -0.5,
+      "stance": "neutral",
+      "influence_weight": 2.0
+    },
+    {
+      "agent_id": 11,
+      "entity_uuid": "1e9f5fd0-ef3e-49ef-aee0-e3422cb2b487",
+      "entity_name": "Galaxy Research",
+      "entity_type": "ComplianceOfficerEntity",
+      "activity_level": 0.3,
+      "posts_per_hour": 0.1,
+      "comments_per_hour": 0.05,
+      "active_hours": [
+        "09:00-17:00"
+      ],
+      "response_delay_min": 60,
+      "response_delay_max": 240,
+      "sentiment_bias": -0.5,
+      "stance": "neutral",
+      "influence_weight": 2.8
+    },
+    {
+      "agent_id": 12,
+      "entity_uuid": "0b327b1b-da2a-4636-882b-ee951d25e6b9",
+      "entity_name": "Solana",
+      "entity_type": "Organization",
+      "activity_level": 0.3,
+      "posts_per_hour": 0.1,
+      "comments_per_hour": 0.05,
+      "active_hours": [
+        "09:00-17:00"
+      ],
+      "response_delay_min": 60,
+      "response_delay_max": 240,
+      "sentiment_bias": -0.5,
+      "stance": "neutral",
+      "influence_weight": 2.8
+    },
+    {
+      "agent_id": 13,
+      "entity_uuid": "00725462-82ae-44e5-9b0f-f38fa5c8c547",
+      "entity_name": "SOL-USD order book",
+      "entity_type": "Person",
+      "activity_level": 0.1,
+      "posts_per_hour": 0.01,
+      "comments_per_hour": 0.005,
+      "active_hours": [
+        "09:00-17:00"
+      ],
+      "response_delay_min": 60,
+      "response_delay_max": 240,
+      "sentiment_bias": -0.5,
+      "stance": "neutral",
+      "influence_weight": 2.8
+    }
+  ],
+  "event_config": {
+    "initial_posts": [
+      {
+        "content": "The Desk announces its plan to launch a SOL-USDC prop AMM on Solana, aiming to win 10% of aggregator flow within a quarter. This move is seen as a bold step towards improving pricing for retail and whale traders.",
+        "poster_type": "TradingDeskEntity",
+        "poster_agent_id": 2
+      },
+      {
+        "content": "CEX-DEX arbitrageurs are already trading away any gap between Coinbase and on-chain quotes, but the Desk's quote updates are expected to be competitive. This could lead to increased volume on Solana.",
+        "poster_type": "CexdedarbitrageurEntity",
+        "poster_agent_id": 1
+      },
+      {
+        "content": "Retail and whale traders are excited about the prospect of improved pricing through the Desk's new prop AMM. However, there are concerns about the risk of holding inventory on-chain.",
+        "poster_type": "JupiterRoutingAnalystEntity",
+        "poster_agent_id": 3
+      },
+      {
+        "content": "The UK compliance officer is monitoring rule changes that could affect on-chain market making, but no major changes are expected in the near future.",
+        "poster_type": "ComplianceOfficerEntity",
+        "poster_agent_id": 7
+      }
+    ],
+    "scheduled_events": [],
+    "hot_topics": [
+      "Solana",
+      "SOL-USDC prop AMM",
+      "HumidiFi",
+      "BisonFi",
+      "Coinbase",
+      "on-chain market making"
+    ],
+    "narrative_direction": "Public opinion develops in favor of the Desk's decision to launch its own on-chain market-making operation, with increasing support from retail and whale traders who appreciate the improved pricing. CEX-DEX arbitrageurs continue to trade away any gap between Coinbase and on-chain quotes, but the Desk's quote updates are able to keep pace."
+  },
+  "twitter_config": {
+    "platform": "twitter",
+    "recency_weight": 0.4,
+    "popularity_weight": 0.3,
+    "relevance_weight": 0.3,
+    "viral_threshold": 10,
+    "echo_chamber_strength": 0.5
+  },
+  "reddit_config": {
+    "platform": "reddit",
+    "recency_weight": 0.3,
+    "popularity_weight": 0.4,
+    "relevance_weight": 0.3,
+    "viral_threshold": 15,
+    "echo_chamber_strength": 0.6
+  },
+  "llm_model": "llama3.1:8b",
+  "llm_base_url": "http://127.0.0.1:11434/v1",
+  "generated_at": "2026-10-24T17:58:50.310947",
+  "generation_reasoning": "Time Config: For the SOL-USDC prop AMM on Solana market entry simulation, we assume a total duration of 168 hours to cover the decision-making process and its impact. The peak hours are adjusted based on the typical work schedule and trading habits of market participants in UTC+8 time zone. We also account for the off-peak hours and morning hours to reflect the reduced activity during these times. | Event Config: The outcome depends on several key assumptions: A1 - On-chain SOL-USDC volume stays near today's level, A2 - Incumbent prop AMMs don't cut fees in response, and A4 - The Desk's quote updates land fast enough to avoid being picked off. | Agent Config: 14 generated | Post Assignment: 4 posts assigned",
+  "audit_question": "Should the Desk launch a SOL-USDC prop AMM on Solana this quarter?",
+  "audit_assumptions": [
+    {
+      "id": "A1",
+      "text": "On-chain SOL-USDC volume stays near today's level."
+    },
+    {
+      "id": "A2",
+      "text": "Incumbent prop AMMs don't cut fees in response."
+    },
+    {
+      "id": "A3",
+      "text": "Jupiter keeps routing to whichever venue quotes best."
+    },
+    {
+      "id": "A4",
+      "text": "The Desk's quote updates land fast enough to avoid being picked off."
+    },
+    {
+      "id": "A5",
+      "text": "Coinbase stays the reference price."
+    },
+    {
+      "id": "A6",
+      "text": "No UK or EU rule change for on-chain market making during the window."
+    },
+    {
+      "id": "A7",
+      "text": "SOL volatility stays near current levels."
+    },
+    {
+      "id": "A8",
+      "text": "The Desk can put enough inventory on-chain."
+    }
+  ]
+}

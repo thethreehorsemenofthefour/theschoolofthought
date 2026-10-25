@@ -1,0 +1,15 @@
+{
+  "status": "completed",
+  "progress": 100,
+  "message": "Report generation complete",
+  "current_section": null,
+  "completed_sections": [
+    "Verdict",
+    "Decision rules",
+    "Worked example: the options on the same inputs",
+    "Assumptions and what they act on",
+    "What the simulation shows",
+    "Limits of this analysis"
+  ],
+  "updated_at": "2026-10-25T02:58:32.124473"
+}

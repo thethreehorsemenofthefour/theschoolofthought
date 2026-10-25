@@ -1,0 +1,321 @@
+{
+  "project_id": "proj_6fd5315b2aba",
+  "name": "Unnamed Project",
+  "status": "graph_completed",
+  "created_at": "2026-10-24T17:37:40.509649",
+  "updated_at": "2026-10-24T17:44:49.792951",
+  "files": [
+    {
+      "filename": "prop-amm-market-entry.md",
+      "size": 2707
+    }
+  ],
+  "total_text_length": 2741,
+  "ontology": {
+    "entity_types": [
+      {
+        "name": "TradingDeskEntity",
+        "description": "A professional trading firm that operates on-chain market makers.",
+        "attributes": [
+          {
+            "name": "full_name",
+            "type": "text",
+            "description": "The full name of the trading desk."
+          },
+          {
+            "name": "org_name",
+            "type": "text",
+            "description": "The organization name of the trading desk."
+          }
+        ],
+        "examples": [
+          "HumidiFi",
+          "BisonFi"
+        ]
+      },
+      {
+        "name": "PropAmmoperatorEntity",
+        "description": "An on-chain market maker run by a professional trading firm.",
+        "attributes": [
+          {
+            "name": "full_name",
+            "type": "text",
+            "description": "The full name of the prop AMM operator."
+          },
+          {
+            "name": "org_name",
+            "type": "text",
+            "description": "The organization name of the prop AMM operator."
+          }
+        ],
+        "examples": [
+          "HumidiFi",
+          "BisonFi"
+        ]
+      },
+      {
+        "name": "CexdedarbitrageurEntity",
+        "description": "A trader who profits from stale quotes on any venue.",
+        "attributes": [
+          {
+            "name": "full_name",
+            "type": "text",
+            "description": "The full name of the CEX-DEX arbitrageur."
+          },
+          {
+            "name": "org_name",
+            "type": "text",
+            "description": "The organization name of the CEX-DEX arbitrageur."
+          }
+        ],
+        "examples": [
+          "Retail Trader",
+          "Whale Trader"
+        ]
+      },
+      {
+        "name": "ValidatorEntity",
+        "description": "A validator who influences transaction ordering and priority fees.",
+        "attributes": [
+          {
+            "name": "full_name",
+            "type": "text",
+            "description": "The full name of the validator."
+          },
+          {
+            "name": "org_name",
+            "type": "text",
+            "description": "The organization name of the validator."
+          }
+        ],
+        "examples": [
+          "Validator 1",
+          "Validator 2"
+        ]
+      },
+      {
+        "name": "MevsearcherEntity",
+        "description": "A MEV searcher who influences transaction ordering and priority fees.",
+        "attributes": [
+          {
+            "name": "full_name",
+            "type": "text",
+            "description": "The full name of the MEV searcher."
+          },
+          {
+            "name": "org_name",
+            "type": "text",
+            "description": "The organization name of the MEV searcher."
+          }
+        ],
+        "examples": [
+          "MEV Searcher 1",
+          "MEV Searcher 2"
+        ]
+      },
+      {
+        "name": "ComplianceOfficerEntity",
+        "description": "A compliance officer who watches for rule changes affecting on-chain market making.",
+        "attributes": [
+          {
+            "name": "full_name",
+            "type": "text",
+            "description": "The full name of the compliance officer."
+          },
+          {
+            "name": "org_name",
+            "type": "text",
+            "description": "The organization name of the compliance officer."
+          }
+        ],
+        "examples": [
+          "Compliance Officer 1",
+          "Compliance Officer 2"
+        ]
+      },
+      {
+        "name": "JupiterRoutingAnalystEntity",
+        "description": "A routing analyst who explains how routing shifts between venues.",
+        "attributes": [
+          {
+            "name": "full_name",
+            "type": "text",
+            "description": "The full name of the Jupiter routing analyst."
+          },
+          {
+            "name": "org_name",
+            "type": "text",
+            "description": "The organization name of the Jupiter routing analyst."
+          }
+        ],
+        "examples": [
+          "Jupiter Routing Analyst 1",
+          "Jupiter Routing Analyst 2"
+        ]
+      },
+      {
+        "name": "CryptoTwitterCommentatorEntity",
+        "description": "A commentator who shapes the narrative around a big desk going on-chain.",
+        "attributes": [
+          {
+            "name": "full_name",
+            "type": "text",
+            "description": "The full name of the Crypto-Twitter commentator."
+          },
+          {
+            "name": "org_name",
+            "type": "text",
+            "description": "The organization name of the Crypto-Twitter commentator."
+          }
+        ],
+        "examples": [
+          "Crypto Twitter Commentator 1",
+          "Crypto Twitter Commentator 2"
+        ]
+      },
+      {
+        "name": "Person",
+        "description": "Any individual person not fitting other specific person types.",
+        "attributes": [
+          {
+            "name": "full_name",
+            "type": "text",
+            "description": "Full name of the person"
+          },
+          {
+            "name": "role",
+            "type": "text",
+            "description": "Role or occupation"
+          }
+        ],
+        "examples": [
+          "ordinary citizen",
+          "anonymous netizen"
+        ]
+      },
+      {
+        "name": "Organization",
+        "description": "Any organization not fitting other specific organization types.",
+        "attributes": [
+          {
+            "name": "org_name",
+            "type": "text",
+            "description": "Name of the organization"
+          },
+          {
+            "name": "org_type",
+            "type": "text",
+            "description": "Type of organization"
+          }
+        ],
+        "examples": [
+          "small business",
+          "community group"
+        ]
+      }
+    ],
+    "edge_types": [
+      {
+        "name": "ANNOUNCES_ON_CHAIN_MARKET_MAKER",
+        "description": "An entity announces its on-chain market maker.",
+        "source_targets": [],
+        "attributes": [
+          {
+            "name": "details",
+            "type": "text",
+            "description": "Additional details about this ontology type."
+          }
+        ]
+      },
+      {
+        "name": "DEFENDS_SOL_USDC_FLOW",
+        "description": "A prop AMM operator defends its SOL-USDC flow.",
+        "source_targets": [
+          {
+            "source": "PropAmmoperatorEntity",
+            "target": "TradingDeskEntity"
+          }
+        ],
+        "attributes": [
+          {
+            "name": "details",
+            "type": "text",
+            "description": "Additional details about this ontology type."
+          }
+        ]
+      },
+      {
+        "name": "ROUTES_TRADE_TO_VENUE",
+        "description": "Jupiter routes a trade to a venue.",
+        "source_targets": [
+          {
+            "source": "JupiterRoutingAnalystEntity",
+            "target": "CexdedarbitrageurEntity"
+          }
+        ],
+        "attributes": [
+          {
+            "name": "details",
+            "type": "text",
+            "description": "Additional details about this ontology type."
+          }
+        ]
+      },
+      {
+        "name": "INFLUENCES_TRANSACTION_ORDERING",
+        "description": "A validator influences transaction ordering and priority fees.",
+        "source_targets": [
+          {
+            "source": "ValidatorEntity",
+            "target": "MevsearcherEntity"
+          }
+        ],
+        "attributes": [
+          {
+            "name": "details",
+            "type": "text",
+            "description": "Additional details about this ontology type."
+          }
+        ]
+      },
+      {
+        "name": "WATCHES_FOR_RULE_CHANGES",
+        "description": "A compliance officer watches for rule changes affecting on-chain market making.",
+        "source_targets": [],
+        "attributes": [
+          {
+            "name": "details",
+            "type": "text",
+            "description": "Additional details about this ontology type."
+          }
+        ]
+      },
+      {
+        "name": "EXPLAINS_ROUTING_SHIFTS",
+        "description": "A Jupiter routing analyst explains how routing shifts between venues.",
+        "source_targets": [
+          {
+            "source": "JupiterRoutingAnalystEntity",
+            "target": "TradingDeskEntity"
+          }
+        ],
+        "attributes": [
+          {
+            "name": "details",
+            "type": "text",
+            "description": "Additional details about this ontology type."
+          }
+        ]
+      }
+    ]
+  },
+  "analysis_summary": "This social public opinion simulation models the market reaction to a trading desk announcing its on-chain market maker for SOL-USDC. The simulation includes various entities such as trading desks, prop AMM operators, CEX-DEX arbitrageurs, validators, MEV searchers, compliance officers, and Jupiter routing analysts.",
+  "graph_id": "mirofish_156c870f4c8a4b02",
+  "graph_build_task_id": "16174d87-e3e7-4f83-ba55-03e3d936fab9",
+  "zep_batch_id": "ade5a6da-ef63-48de-aa31-58cfeebd413d",
+  "zep_batch_operation_id": "d0f82b57d3e716416c18f0d7d633236e305d8bb380766141808b20fd0983fdee",
+  "simulation_requirement": "Simulate how the market reacts after a trading desk announces a SOL-USDC prop AMM on Solana. Predict whether the desk should launch it, keep quoting on Coinbase only, or wait a quarter, and which assumptions the outcome depends on.",
+  "chunk_size": 500,
+  "chunk_overlap": 50,
+  "error": null
+}

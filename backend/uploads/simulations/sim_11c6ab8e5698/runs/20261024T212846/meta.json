@@ -1,0 +1,11 @@
+{
+  "archive_id": "20261024T212846",
+  "started_at": "2026-10-24T21:28:46.518140",
+  "completed_at": "2026-10-24T22:10:05.599028",
+  "runner_status": "stopped",
+  "total_rounds": 10,
+  "current_round": 10,
+  "total_actions_count": 95,
+  "audit_run_id": "2a384ecc-fcad-4e8f-91fc-16d83f44dd02",
+  "archived_at": "2026-10-25T01:31:06.073709"
+}
